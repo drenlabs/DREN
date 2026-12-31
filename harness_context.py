@@ -19,11 +19,6 @@ STYLE = {
     "standard": "Give the answer and explain the key points.",
     "detailed": "Explain the answer in depth, with relevant examples, checks and limitations.",
 }
-EFFORT = {
-    "high": "Check material claims against available evidence and review the answer for gaps.",
-    "max": "Independently verify important claims where possible. Consider counterevidence, delegate "
-    "distinct checks when useful and available, and resolve discrepancies before answering.",
-}
 EXPLICIT = re.compile(
     r"(?i)\b(?:brief(?:ly)?|concise(?:ly)?|succinct(?:ly)?|terse|short(?:er)?|in depth|in detail|detail(?:ed)?|"
     r"exhaustive|comprehensive|step[- ]by[- ]step|no explanation|nothing else|just (?:the |give)|"
@@ -68,7 +63,6 @@ def environment(
         role=role,
         state=state,
         os=platform.system(),
-        agent_effort=effort,
         tools=sorted(names),
         filesystem=fs,
         access="selected grants" if full else "per tool",
@@ -134,8 +128,9 @@ def compose(messages, env, style="automatic", native=False):
                             "and any uncertainty that could change the team's conclusion.")
     if guidance:
         parts.append(("Turn context", " ".join(guidance)))
-    if env.get("agent_effort") in EFFORT:
-        parts.append(("Agent effort", EFFORT[env["agent_effort"]]))
+    if env.get("research_sources") and env.get("mode") != "swarm":
+        from agent_effort import chat_research_instructions
+        parts.append(("Public sources", chat_research_instructions(env["research_sources"])))
     if style in STYLE and not native:
         parts.append(
             (

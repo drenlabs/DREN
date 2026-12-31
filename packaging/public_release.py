@@ -19,7 +19,7 @@ from macos_bundle import write_bundle
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.search(r'^VERSION = "([0-9.]+)"', (ROOT / 'app.py').read_text('utf-8'), re.M)[1]
 TAG = 'DREN-' + VERSION
-STAMP = 1797984000
+STAMP = 1798243200
 SCRIPTS = ('install-linux.sh', 'run-linux.sh', 'packaging/macos/DREN', 'packaging/macos/Install DREN.command')
 
 
@@ -63,7 +63,7 @@ def archive(output, path, name):
         out = output / (path.name+'.zip')
         with zipfile.ZipFile(out, 'w') as z:
             for f in members(path):
-                item = zipfile.ZipInfo(f.relative_to(path.parent).as_posix(), (2026,12,23,0,0,0))
+                item = zipfile.ZipInfo(f.relative_to(path.parent).as_posix(), (2026,12,26,0,0,0))
                 item.create_system = 3
                 item.external_attr = (0o100000 | (f.stat().st_mode & 0o777)) << 16
                 z.writestr(item, f.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)

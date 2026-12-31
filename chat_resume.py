@@ -10,6 +10,9 @@ import session_resume as prefs
 from session_identity import chat_binding
 
 
+_MEMORY_TOOLS = frozenset({"context_tool", "personal_context", "shared_context"})
+
+
 def revision(model, body):
     return sha256((model + "\0" + body).encode("utf-8")).hexdigest()
 
@@ -104,10 +107,22 @@ class ChatResume(QObject):
         self.cancel_start()
         prefs.clear_group("chat")
 
+    def current(self, sid):
+        """Check an active, persisted grant without refreshing any provider."""
+        record = self.expected.get(sid)
+        if not record:
+            return True  # Session-only access has no saved grant to recheck.
+        key = self.blank.get(sid) or self.history.keys.get(sid)
+        return bool(key and prefs.read("chat-" + key) == record)
+
     def save(self, sid, key, stamp):
         page = self.page
         name = "chat-" + key
-        old = prefs.read(name)
+        # The first saved message gets a new database key. Compare against
+        # the original empty conversation until the new preference commits.
+        previous_key = self.blank.get(sid, key)
+        old = prefs.read("chat-" + previous_key)
+        migrating = previous_key != key
         if sid in self.expected and old != self.expected[sid]:
             # Another window revoked or replaced the grant. A stale close must
             # not recreate it, even if the transcript itself is unchanged.
@@ -121,11 +136,18 @@ class ChatResume(QObject):
                 record = dict(kind="account" if account else "local", tools=sorted(tools), binding=binding)
                 if not account:
                     record["directory"] = page.harness._directory()
+                    if _MEMORY_TOOLS.intersection(tools):
+                        if page.auto_recall:
+                            record["local_notes"] = True
+                        else:
+                            record["tools"] = sorted(set(tools) - _MEMORY_TOOLS)
+                            if not record["tools"]:
+                                record = {}
         elif sid in self.pending and old:
             record = dict(old)
         if record:
             record["revision"] = stamp
-        if old != record:
+        if old != record or migrating:
             saved = prefs.write(name, record) if record else prefs.forget(name)
             if not saved:
                 page.status.setText("Could not update saved access for this chat.")
@@ -216,7 +238,16 @@ class ChatResume(QObject):
             directory = record.get("directory")
             try:
                 if isinstance(directory, str) and Path(directory).is_absolute() and Path(directory).is_dir():
-                    harness.resume_access(tools, directory)
+                    # access_options() needs recall enabled to resolve note tools.
+                    # Roll back that temporary state if the grant did not apply.
+                    prior_recall = page.auto_recall
+                    try:
+                        if record.get("local_notes") is True and tools.intersection(_MEMORY_TOOLS):
+                            page.auto_recall = True
+                        harness.resume_access(tools, directory)
+                    finally:
+                        if not (harness.full_access and harness.allowed_tools.intersection(_MEMORY_TOOLS)):
+                            page.auto_recall = prior_recall
             except (OSError, ValueError):
                 pass
         if not harness.full_access and account.mode != "full":

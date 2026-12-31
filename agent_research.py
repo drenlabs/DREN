@@ -45,6 +45,41 @@ def _url(value):
     return urlunsplit(("https", host, path, query, ""))
 
 
+_SITE = re.compile(
+    r"(?:https://)?(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}(?:/[\w./~-]*)?", re.I | re.ASCII)
+# A bare dotted word is commonly code or a filename. For less familiar
+# domains an explicit HTTPS address disambiguates the user's intent.
+_BARE_SUFFIX = re.compile(
+    r"[a-z]{2}|com|org|net|gov|edu|mil|int|dev|app|cloud|tech|info|biz|xyz|online|site|"
+    r"website|design|news|agency|studio|systems|software|foundation|museum|science|tools")
+_INSPECT_SITE = re.compile(
+    r"\b(?:look (?:at|into|up)|inspect|read|review|browse|visit|check|summari[zs]e|explore|"
+    r"research|investigate|tell me (?:about|if)|website|who|what is|does|is there|find)\b", re.I)
+
+
+def requested_site(text):
+    """Recognize a single public-looking site. DNS and TLS are checked during the read."""
+    if (not isinstance(text, str) or len(text) > 400 or len(text.splitlines()) != 1
+            or re.search(r"(?i)@|\\|\b(?:do not|don['’]t|never|without|no external sources)\b", text)):
+        return ""
+    parts = [part.strip("()[]<>,;!'\"").rstrip(".?!") for part in text.split()]
+    matches = [part for part in parts if re.search(r"\w\.\w|://", part)]
+    if len(matches) != 1 or (len(parts) > 1 and not _INSPECT_SITE.search(text)):
+        return ""
+    target = matches[0]
+    if not _SITE.fullmatch(target):
+        return ""
+    if not target.lower().startswith("https://"):
+        suffix = target.partition("/")[0].rsplit(".", 1)[-1].lower()
+        if not _BARE_SUFFIX.fullmatch(suffix) or suffix in {"js", "md", "py", "sh", "ts", "gz"}:
+            return ""
+        target = "https://" + target
+    try:
+        return _url(target)
+    except _Unsafe:
+        return ""
+
+
 def _resolve(host):
     # Absolute DNS name avoids local search-domain expansion. Reject mixed
     # answers, including IPv6 transition mechanisms and non-unicast ranges.
@@ -127,7 +162,7 @@ def _request(url, metadata, cancel, deadline):
         client.close()
 
 
-def _fetch(url, metadata, cancel, deadline):
+def _fetch(url, metadata, cancel, deadline, *, site=False):
     """Bound DNS and slow HTTP headers as well as socket and body reads."""
     url = _url(url)
     deadline = min(deadline, monotonic() + 6)
@@ -142,9 +177,11 @@ def _fetch(url, metadata, cancel, deadline):
                 _check(cancel, deadline)
                 kind, value = _request(target, metadata, cancel, deadline)
                 if kind != "redirect":
-                    outcome.append((kind, value))
+                    outcome.append((kind, value, target) if site else (kind, value))
                     return
-                target = value
+                target = _url(value)
+                if site and (urlsplit(target).hostname != urlsplit(url).hostname or urlsplit(target).query):
+                    raise _Unsafe()
             raise _Unsafe()
         except (OSError, ValueError, http.client.HTTPException) as error:
             outcome.append(error)
@@ -228,6 +265,149 @@ def _excerpt(kind, data, terms):
     return _text(" ".join(best), 1000)
 
 
+_CREDITS = re.compile(
+    r"\b(?:who|makers?|team|authors?|founders?|creators?|maintainers?|developers?|credits?|"
+    r"ownership|people behind|built by)\b", re.I)
+_ATTRIBUTION = re.compile(
+    r"\b(?:independently|solo developer|one.person|founders?|co.founders?|creators?|authors?|"
+    r"(?:built|created|made|founded|maintained|developed) by|(?:who|i|we) "
+    r"(?:built|created|founded|develop|maintain|made)|our team)\b", re.I)
+_CREDIT_PATH = re.compile(
+    r"(?:/[a-z]{2}(?:-[a-z]{2})?)?(?:/about|/company)?/"
+    r"(?P<slug>team|our-team|people|credits|authors|about|about-us|who-we-are)(?:\.html?)?/?", re.I)
+
+
+class _SitePage(_Page):
+    """Allow one narrowly scoped credits link, including in visible navigation."""
+    _omit = _Page._omit - {"nav", "footer"}
+
+    def __init__(self, origin):
+        super().__init__()
+        self.origin = origin
+        self.follow = ""
+        self.priority = 0
+        self.navigation = 0
+        self.author_tag = None
+        self.author_names = set()
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        # Only trust an explicit, visible, plain-text name as a spelling.
+        # It says nothing about how many people work on the product.
+        marked = any(k in ("rel", "itemprop", "class") and "author" in (v or "").split() for k, v in attrs)
+        self.author_tag = tag if marked and not self.hidden and tag not in self._void else None
+        if tag == "nav":
+            self.navigation += 1
+        if tag != "a" or self.hidden or self.priority == 2:
+            return
+        href = dict(attrs).get("href")
+        if not href or len(href) > 500 or any(ch in href for ch in "?#\\"):
+            return
+        try:
+            url = _url(urljoin(self.origin, href))
+        except ValueError:
+            return
+        parts = urlsplit(url)
+        match = _CREDIT_PATH.fullmatch(parts.path)
+        if not match or url == self.origin or parts.hostname != urlsplit(self.origin).hostname:
+            return
+        priority = 1 if match["slug"].lower().startswith("about") else 2
+        if priority > self.priority:
+            self.follow, self.priority = url, priority
+
+    def handle_endtag(self, tag):
+        super().handle_endtag(tag)
+        self.author_tag = None
+        if tag == "nav":
+            self.navigation = max(0, self.navigation - 1)
+
+    def handle_data(self, data):
+        if not self.navigation:
+            super().handle_data(data)
+            if self.author_tag and not self.hidden and data.strip():
+                self.author_names.add(" ".join(data.split()))
+                self.author_tag = None
+
+
+def _site_excerpt(kind, data, url, terms, credits):
+    # A short credit can carry the whole answer. Search-result relevance
+    # thresholds would discard e.g. a staff name on its own line.
+    follow = author = ""
+    if kind != "text/plain":
+        parser = _SitePage(url)
+        parser.feed(data)
+        data = " ".join(parser.parts)
+        if credits:
+            follow = parser.follow
+            if len(parser.author_names) == 1:
+                author = next(iter(parser.author_names))
+    lines = [_text(line, 800) for line in data.splitlines() if line.strip()]
+    lines = list(dict.fromkeys(line for line in lines if line))
+
+    # Prefer explicit attribution over product copy mentioning team features.
+    # Keep the names directly under short headings such as "Our team".
+    hits = [i for i, line in enumerate(lines) if _ATTRIBUTION.search(line)] if credits else []
+    if hits:
+        chosen = dict.fromkeys(j for i in hits for j in range(i, min(len(lines), i + (3 if len(lines[i]) < 35 else 1))))
+        best = [lines[i] for i in list(chosen)[:5]]
+    else:
+        def rank(line):
+            return len(terms.intersection(re.findall(r"\w+", line.casefold())))
+
+        best = sorted(lines, key=rank, reverse=True)[:5]
+    snippet = " ".join(line[:330] for line in best)[:1000]
+    return snippet, follow, author
+
+
+def _author_reference(report, row):
+    # Let the model reference a marked Unicode spelling by ID, like a URL.
+    # Expand only the name bound to this exact source, never arbitrary markup.
+    name = row.get("author") or ""
+    if (report.get("site") and row.get("read") and isinstance(name, str) and not name.isascii()
+            and len(name) <= 70 and re.fullmatch(r"[^\W\d_]+(?:[ ’'-][^\W\d_]+){0,5}\.?", name)
+            and name in row["snippet"] and re.fullmatch(r"R[1-9][0-9]*", row["citation"])):
+        return f"[Author {row['citation']}]"
+    return ""
+
+
+def _read_site(url, query, terms, level, cancel, deadline):
+    host = urlsplit(url).hostname
+    credits = bool(_CREDITS.search(query))
+    results = []
+    error = ""
+    for _ in range(2):
+        try:
+            kind, data, page = _fetch(url, False, cancel, deadline, site=True)
+            excerpt, follow, author = _site_excerpt(kind, data, page, terms, credits)
+        except InterruptedError:
+            raise
+        except TimeoutError:
+            error = f"Reading {host} timed out. Check your connection and try again."
+            break
+        except _Unsafe:
+            error = f"Could not stay on a public HTTPS page at {host}. Check the final public address."
+            break
+        except (OSError, ValueError, http.client.HTTPException):
+            error = f"Could not read {host}. Check the address or open it in DREN’s browser."
+            break
+        if excerpt and not any(row["url"] == page for row in results):
+            results.append(dict(title=host + urlsplit(page).path.rstrip("/"), url=page, snippet=excerpt,
+                                provider=host, read=True, citation=f"R{len(results)+1}"))
+            if author and author in excerpt:
+                results[-1]["author"] = author
+        if not follow:
+            break
+        url = follow
+    if cancel.is_set():
+        raise InterruptedError("Research cancelled.")
+    status = ("partial" if error else "completed") if results else "failed"
+    report = dict(query=query, level=level, status=status, results=results, pages_read=len(results),
+                  failed_providers=[host] if error else [], site=host)
+    if not results:
+        report["error"] = error or f"No readable text at {host}. Open it in DREN’s browser to read the rendered page."
+    return report
+
+
 def _search(name, query, cancel, deadline):
     _, provider, endpoint = PROVIDERS[name]
     web = name == "search_web"
@@ -266,6 +446,11 @@ def research(query, cancel_event, *, level="max"):
     deadline = monotonic() + (28 if level == "max" else 16)
     terms = set(re.findall(r"\w{3,}", query.casefold())) - {
         "the", "and", "for", "how", "what", "are", "with", "you", "can", "all", "from", "that", "this"}
+    site = requested_site(query)
+    if site:
+        # Only the address goes to the site. Never send the question or a
+        # failed site lookup to a search index or academic provider.
+        return _read_site(site, query, terms, level, cancel_event, deadline)
 
     def relevance(item):
         words = re.findall(r"\w+", (item["title"] + " " + item["snippet"]).casefold())
@@ -339,7 +524,19 @@ def evidence_messages(report):
              "kind": "page excerpt" if row["read"] else "search snippet",
              "excerpt": row["snippet"]} for row in report["results"]]
     data = dict(query=report["query"], status=report["status"], untrusted_sources=rows)
-    return [{"role": "system", "content": _INSTRUCTIONS},
+    instructions = _INSTRUCTIONS
+    if report.get("site") and _CREDITS.search(report["query"]):
+        instructions += (" Rely on explicit credits for authorship. Do not infer a team from product features, "
+                         "or assume a sole author just because the site lists one name. Copy displayed names exactly, "
+                         "including unusual characters. Never expand, translate or guess a person's name. "
+                         "Distinguish the page's own description from independently verified facts.")
+        for row, evidence in zip(report["results"], rows):
+            marker = _author_reference(report, row)
+            if marker:
+                evidence["excerpt"] = evidence["excerpt"].replace(row["author"], marker)
+                instructions += (f" Use {marker} verbatim for the author's name. DREN will insert the exact "
+                                 f"spelling from this page. Cite [{row['citation']}] separately.")
+    return [{"role": "system", "content": instructions},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]
 
 
@@ -357,6 +554,11 @@ def append_sources(text, report):
             if not row.get("read"):
                 title += " · snippet only"
             sources[key] = (url, title)
+
+            marker = _author_reference(report, row)
+            if marker:
+                text = re.sub(re.escape(marker) + (r"\.?" if row["author"].endswith(".") else ""),
+                              lambda _: row["author"], text, flags=re.I)
 
     # Never reuse a bibliography supplied by the model (including a copied
     # answer from an earlier turn). Rebuild it from this turn's records.

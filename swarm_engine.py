@@ -2,7 +2,7 @@
 # Copyright (C) 2026 DREN contributors
 """Bounded role handoffs over a provider API, Ollama, or a shared native checkpoint."""
 from collections import deque
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import chain, islice
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ import api_controls
 import provider_settings
 from threading import Event
 from time import monotonic
+from typing import Callable
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
@@ -20,7 +21,8 @@ from search_tools import execute_search_tool, requested_web_query
 from swarm_timeline import SwarmTimeline
 from swarm_browser_protocol import (BROWSER_INSTRUCTIONS, browser_task, DELEGATE_OPEN, MAX_BROWSER_ACTIONS, NAMED_OPEN, OPEN_REQUEST,
                                     READ_AFTER_OPEN, READ_REQUEST, browser_observation, explicit_tab_list, navigation_only, public_url, user_urls,
-                                    INTERACTION, POINTER_ACTIONS, click_only, click_schema, direct_click, validate_browser_action)
+                                    INTERACTION, POINTER_ACTIONS, click_only, click_schema, direct_click, validate_browser_action,
+                                    scroll_request, visible_web_question)
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkRequest
@@ -315,6 +317,22 @@ class SwarmPool:
         return size, ""
 
 
+@dataclass(frozen=True)
+class ResearchOffer:
+    """A single user-authored task, its permitted sources and its live permission checks."""
+    task: str
+    sources: tuple[str, ...]
+    current: Callable[[], bool]
+    approve: Callable[[str, str], tuple[str, str] | None]
+
+
+def _unique_action_fields(items):
+    fields = dict(items)
+    if len(items) != len(fields):
+        raise ValueError("An action cannot repeat a field.")
+    return fields
+
+
 class SwarmCoordinator(QObject):
     browser_requested = Signal(dict)
     changed = Signal(object)
@@ -340,7 +358,7 @@ class SwarmCoordinator(QObject):
         self._model_options = {}
         self._traces = {}
         self._trace_group = None
-        self._agent_effort, self._response_verbosity = "standard", "automatic"
+        self._response_verbosity = "automatic"
         self._api_key = ""
         self._local_client = None
         self._local_role = None
@@ -359,6 +377,7 @@ class SwarmCoordinator(QObject):
         self._account_names = None
         self._search_cancel = Event()
         self._web_search = None
+        self._research_offer = self._research_role = None
         self._social_message = False
         self._goal_replies = {}
         self._live_thinking = {}
@@ -432,7 +451,18 @@ class SwarmCoordinator(QObject):
     @property
     def _uses_action_protocol(self):
         return not self._social_message and (self._goal is not None or bool(self._commands)
-                                             or self._browser_enabled or bool(self.tools.names))
+                                             or self._browser_enabled or bool(self.tools.names)
+                                             or self._research_offer is not None)
+
+    def research_sources(self, role):
+        # Only the first model response to the current assignment may request
+        # public evidence. Never offer it after reading a tool or worker result.
+        if (not self._research_offer or role != self._research_role or self._social_message
+                or role in self.tools.requested or self.tools.history or self._command_log
+                or self._browser_log or self._web_search
+                or self._goal and self._goal.free_turns(role) < 1):
+            return ()
+        return self._research_offer.sources
 
     def live_thinking(self, role):
         """Current-turn display text, kept out of snapshots and prompt construction."""
@@ -552,7 +582,7 @@ class SwarmCoordinator(QObject):
               web_search_message="", automatic_full_checks=True, web_search_allowed=True, review_custom_commands=True,
               security_findings=(), skills_enabled=False, registry_tools=(), account_tool_names=None,
               model_options=None, conversation=(), standalone_goal=False, memory_mode="auto", selected_excerpt="",
-              research_level="standard", research_query="", agent_effort="standard", response_verbosity="automatic"):
+              research_offer=None, response_verbosity="automatic"):
         if self.busy or self._closed:
             return False
         if not isinstance(task, str) or not task.strip() or len(task.strip().encode("utf-8")) > MAX_TASK_BYTES:
@@ -560,8 +590,8 @@ class SwarmCoordinator(QObject):
         if not isinstance(selected_excerpt, str) or len(selected_excerpt.encode("utf-8")) > MAX_SELECTION_BYTES:
             raise ValueError("Select a passage of up to 4,096 UTF-8 bytes.")
         if selected_excerpt:
-            if security_findings or research_query or research_level != "standard":
-                raise ValueError("Ask about selected text separately from reports and research.")
+            if security_findings:
+                raise ValueError("Ask about selected text separately from reports.")
             # Limit this run only. A quoted command must never enter a tool or search path.
             reviewed_commands = full_access = allow_hardware_checks = False
             browser_available = allow_image_requests = reuse_previous = skills_enabled = False
@@ -569,8 +599,8 @@ class SwarmCoordinator(QObject):
         if not isinstance(model, str) or not model.strip() or len(model) > 512:
             raise ValueError("Choose a chat model.")
         from harness_context import LEVELS
-        if agent_effort not in ("standard","high","max") or response_verbosity not in LEVELS:
-            raise ValueError("Choose an available agent effort and answer detail.")
+        if response_verbosity not in LEVELS:
+            raise ValueError("Choose an available answer detail.")
         if model_options is not None:
             allowed = set()
             provider = api_profile.get("provider") if isinstance(api_profile, dict) else None
@@ -655,20 +685,18 @@ class SwarmCoordinator(QObject):
             raise ValueError("Images require an Ollama vision model in Goal loop.")
         images = normalize_attachments(attachments) if attachments is not None else []
         query = None if selected_excerpt else requested_web_query(task)
-        researching = research_level != "standard"
-        if researching:
-            from agent_effort import eligible
-            if (research_level not in ("high", "max") or not isinstance(research_query, str)
-                    or not research_query.strip() or len(research_query) > 400 or not eligible(task)
-                    or security_findings or images or not web_search_allowed):
-                raise ValueError("Review a public query for a text-only research goal.")
-            # No fetched text can authorize a tool, private lookup or future goal.
+        # Ordinary provider sessions have no direct web tool. An explicit
+        # search still goes through the model action and one-query review.
+        if query and api_profile and account_tool_names is None and research_offer:
             query = None
-            registry_tools, account_tool_names = (), None
-            full_access = reviewed_commands = allow_hardware_checks = False
-            allow_image_requests = browser_available = skills_enabled = reuse_previous = False
+        if (selected_excerpt or security_findings or images or query or web_search_allowed is not True
+                or web_search_message != task or not research_offer or research_offer.task != task):
+            research_offer = None
+        if research_offer and "site" in research_offer.sources:
+            # A read of a named public site is distinct from driving the tab.
+            browser_available = False
         # Do not derive a command grant from tools excluded from this run.
-        registry_tools = frozenset(registry_tools)
+        registry_tools = frozenset(registry_tools).difference({"search_papers"})
         if query or requests_personal_context(task):
             registry_tools = frozenset()
         elif browser_task(task):
@@ -684,6 +712,9 @@ class SwarmCoordinator(QObject):
                     or any(not isinstance(name, str) for name in account_tool_names)
                     or not set(account_tool_names) <= dict(account_access_options()).keys()):
                 raise ValueError("Choose tools for the current connected ChatGPT account.")
+            # The coordinator owns paper queries. A raw account tool would
+            # bypass review and leave commands active alongside fetched text.
+            account_tool_names = frozenset(account_tool_names).difference({"search_papers"})
             # Account tools are bound to this role and its current grant.
             commands = {}
         elif selected_excerpt:
@@ -729,10 +760,12 @@ class SwarmCoordinator(QObject):
                            allow_image_requests=allow_image_requests, security_findings=security_findings,
                            skills_enabled=skills_enabled)
         self._web_search = {"query": query, "status": "searching", "results": []} if query else None
-        if researching:
-            self._web_search = dict(query=research_query.strip(), level=research_level, status="searching", results=[])
         self._configure_browser(browser_available, task)
         self._account_names = None if account_tool_names is None else frozenset(account_tool_names)
+        from device_tools import named_device_request
+        focused = named_device_request(task)
+        if focused and focused in registry_tools:
+            registry_tools = {focused}
         self.tools.configure(registry_tools, model.strip())
         self._goal = goal
         self._standalone_goal = standalone_goal
@@ -760,7 +793,6 @@ class SwarmCoordinator(QObject):
         # Hold the selected settings across workers, user answers and retries.
         # They are not credentials, model identity, or permission grants.
         self._model_options = dict(model_options or {})
-        self._agent_effort = research_level if research_query else agent_effort
         self._response_verbosity = response_verbosity
         self._api_key = api_key if api_profile else ""
         self._origin = origin
@@ -769,6 +801,8 @@ class SwarmCoordinator(QObject):
         self._thinking_supported = not api_profile and bool(self._native_thinking_mode if local_path else thinking_supported)
         self._thinking_enabled = self._thinking_supported and (bool(thinking_enabled) or self._native_thinking_mode == "required")
         self._steps = self._goal.steps if self._goal else {role: _new_step(role) for role in WORKFLOWS[pattern]}
+        self._research_offer = research_offer
+        self._research_role = next(iter(self._steps)) if research_offer else None
         return self._begin(reclaim=reclaim)
 
     @staticmethod
@@ -780,12 +814,9 @@ class SwarmCoordinator(QObject):
               thinking_enabled=None, allow_hardware_checks=False, full_access=False, api_key="", browser_available=False,
               web_search_message="", automatic_full_checks=True, web_search_allowed=True, review_custom_commands=True,
               security_findings=(), skills_enabled=False, registry_tools=(), account_tool_names=None, conversation=(),
-              standalone_goal=False, research_query=""):
+              standalone_goal=False, research_offer=None):
         if self._closed or self._status not in ("failed", "cancelled", "limited"):
             return False
-        effort = (self._web_search or {}).get("level", "standard")
-        if effort != "standard" and not research_query:
-            raise ValueError("Review the research query again before retrying.")
         if self._goal and self._goal.security_finding_count and not security_findings:
             raise ValueError("Share the SARIF findings again to retry this goal.")
         if security_findings and not (self._goal and self._goal.security_finding_count):
@@ -805,7 +836,7 @@ class SwarmCoordinator(QObject):
                 raise ValueError("Attach an image again to retry this visual goal.")
             return self.start(self._task, self._model, self._endpoint, "adaptive", max_agents=self._goal.max_agents,
                               selected_excerpt=self._selected_excerpt, memory_mode=self._memory_mode,
-                              research_level=effort, research_query=research_query,
+                              research_offer=research_offer,
                               max_steps=self._goal.max_steps, isolate_workers=self._goal.isolate_workers,
                               reuse_previous=self._goal.reuse_previous, thinking_supported=self._thinking_supported,
                               thinking_enabled=self._thinking_enabled, native_thinking_mode=self._native_thinking_mode,
@@ -816,7 +847,7 @@ class SwarmCoordinator(QObject):
                               account_tool_names=account_tool_names, conversation=conversation, standalone_goal=standalone_goal,
                               vision_supported=vision_supported, allow_image_requests=allow_image_requests,
                               api_profile=self._api_profile, api_key=api_key, model_options=self._model_options,
-                              agent_effort=self._agent_effort, response_verbosity=self._response_verbosity,
+                              response_verbosity=self._response_verbosity,
                               browser_available=browser_available,
                               web_search_message=web_search_message, automatic_full_checks=automatic_full_checks,
                               web_search_allowed=web_search_allowed, review_custom_commands=review_custom_commands)
@@ -828,14 +859,14 @@ class SwarmCoordinator(QObject):
             # Completed answers may quote private notes or a stale measurement.
             return self.start(self._task, self._model, self._endpoint, self._pattern,
                               selected_excerpt=self._selected_excerpt, memory_mode=self._memory_mode,
-                              research_level=effort, research_query=research_query,
+                              research_offer=research_offer,
                               max_new_tokens=self._max_new_tokens, thinking_supported=self._thinking_supported,
                               thinking_enabled=self._thinking_enabled, native_thinking_mode=self._native_thinking_mode,
                               local_path=self._local_path or None, reviewed_commands=reviewed_commands,
                               allow_hardware_checks=allow_hardware_checks, full_access=full_access, registry_tools=registry_tools,
                               account_tool_names=account_tool_names, conversation=conversation, standalone_goal=standalone_goal,
                               api_profile=self._api_profile, api_key=api_key, model_options=self._model_options,
-                              agent_effort=self._agent_effort, response_verbosity=self._response_verbosity,
+                              response_verbosity=self._response_verbosity,
                               browser_available=browser_available,
                               web_search_message=web_search_message, automatic_full_checks=automatic_full_checks,
                               web_search_allowed=web_search_allowed, review_custom_commands=review_custom_commands)
@@ -855,6 +886,11 @@ class SwarmCoordinator(QObject):
         self._history_stats.clear()
         self._conversation = [] if standalone_goal else list(islice(conversation, TURN_LIMIT))
         self._configure_browser(browser_available, self._task)
+        self._research_offer = self._research_role = None
+        first = next(iter(self._steps))
+        if (self._steps[first]["status"] != "completed" and research_offer and web_search_allowed is True
+                and research_offer.task == web_search_message == self._task):
+            self._research_offer, self._research_role = research_offer, first
         for role, step in self._steps.items():
             if step["status"] != "completed":
                 self._steps[role] = _new_step(role)
@@ -865,8 +901,9 @@ class SwarmCoordinator(QObject):
             raise ValueError("Choose whether the local browser is available.")
         self._browser_available = available
         self._browser_reply_urls = {}
-        self._browser_urls = user_urls(task) if available else []
         self._browser_enabled = bool(available and browser_task(task))
+        self._browser_urls = user_urls(task) if self._browser_enabled else []
+        self._requested_scroll = None
         self._browser_log = []
         self._browser_observations = {}
         self._browser_follow_read = False
@@ -884,7 +921,12 @@ class SwarmCoordinator(QObject):
         if delegation:
             task = task[delegation.end():]
         direct = OPEN_REQUEST.match(task)
-        if direct and (len(self._browser_urls) == 1 or explicit_tab_list(task, self._browser_urls)):
+        self._requested_scroll = scroll_request(task)
+        if self._requested_scroll:
+            # Even a scroll needs one fresh target map bound to this
+            # turn, tab and role. Never reuse a previous goal's grant.
+            action = {"action": "read_tab", "for_scroll": True}
+        elif direct and (len(self._browser_urls) == 1 or explicit_tab_list(task, self._browser_urls)):
             if len(self._browser_urls) > MAX_BROWSER_ACTIONS:
                 self._finish("limited", f"Open up to {MAX_BROWSER_ACTIONS} addresses in one goal.")
                 return True
@@ -892,7 +934,7 @@ class SwarmCoordinator(QObject):
             self._browser_open_queue.extend(self._browser_urls[1:])
             self._browser_follow_read = (len(self._browser_urls) == 1
                                          and bool(READ_AFTER_OPEN.search(task[direct.end():].partition(" ")[2])))
-        elif READ_REQUEST.match(task) or direct_click(task):
+        elif READ_REQUEST.match(task) or visible_web_question(task) or direct_click(task):
             action = {"action": "read_tab"}
         else:
             if NAMED_OPEN.match(task):
@@ -1040,13 +1082,41 @@ class SwarmCoordinator(QObject):
         self._browser_observations.setdefault(role, []).append(observation)
         self._browser_log[-1].update({key: value for key, value in observation.items() if key != "text"})
         self._review = None
+        if review.get("after_scroll") and observation["status"] == "completed":
+            self._requested_scroll = None
+        if self._requested_scroll:
+            scroll = self._requested_scroll
+            direction = scroll["direction"].lower()
+            completed = observation["status"] == "completed"
+            if review.get("for_scroll") and completed and observation.get("text") and "shared" not in observation:
+                # This pre-scroll read binds targets only. Avoid sending its
+                # stale contents to a model even if a subsequent read fails.
+                observation.pop("text", None)
+                self._queue_browser(role, {"action": "scroll_tab", "direction": direction})
+                return True
+            if review["action"] == "scroll_tab" and completed and scroll["question"]:
+                self._direct_browser_agent, self._browser_final_action = role, "read_tab"
+                self._queue_browser(role, {"action": "read_tab", "after_scroll": True})
+                return True
+            self._requested_scroll = None
+            if review["action"] == "scroll_tab" and completed:
+                message = f"Scrolled {direction}."
+            else:
+                message = observation.get("error") or "Share the visible text to scroll this tab."
+            for step in self._steps.values():
+                if step["status"] != "completed":
+                    step["status"] = "skipped"
+            self._steps["lead" if self._goal else "editor"].update(status="completed", output=message)
+            self._finish("completed")
+            return True
         if self._browser_open_queue:
             if observation["status"] == "completed":
                 self._queue_browser(role, {"action": "open_url", "url": self._browser_open_queue.popleft(),
                                            "needs_approval": False})
                 return True
             self._browser_open_queue.clear()
-        direct_goal = NAMED_OPEN.match(self._task) or OPEN_REQUEST.match(self._task) or READ_REQUEST.match(self._task)
+        direct_goal = (NAMED_OPEN.match(self._task) or OPEN_REQUEST.match(self._task)
+                       or READ_REQUEST.match(self._task) or visible_web_question(self._task))
         if (self._goal and role == "lead" and len(self._steps) == 1 and review["action"] == "click_tab"
                 and observation["status"] == "completed" and click_only(self._task)):
             self._steps[role].update(status="completed", output="Clicked the approved control in the tab.")
@@ -1079,6 +1149,49 @@ class SwarmCoordinator(QObject):
         self._advance()
         return True
 
+    def _start_research(self, role, client, action, sources):
+        source = action.get("source")
+        query = action.get("query", "")
+        if (source not in sources or set(action) != {"action", "source", "query"}
+                or not isinstance(query, str)):
+            raise ValueError("This research request is unavailable. Finish using the evidence already provided.")
+        offer = self._research_offer
+        if not offer.current():
+            self._finish("failed", "The model or research permissions changed. Review access and retry.")
+            return
+        # Review may open a modal event loop. Stop, a credential change, or a
+        # replacement run must invalidate the result before anything leaves.
+        approved = offer.approve(source, query)
+        if not self.busy or self._clients.get(role) is not client or self._research_offer is not offer:
+            return
+        if not approved:
+            self._finish("cancelled")
+            return
+        # A concurrent critic can request a diagnostic while the analyst's
+        # review dialog is open. Do not combine that action with a search.
+        if not offer.current() or self._command_log:
+            self._finish("failed", "The model or research permissions changed. Review access and retry.")
+            return
+        query, level = approved
+        self._release(role)
+        self._steps[role].update(status="pending", output="")
+        # Fetched text is untrusted. Strip every action channel for the rest
+        # of the run, including later worker turns and connected accounts.
+        if self.account_tools is not None and self._account_names is not None:
+            self.account_tools.clear()
+        self._account_names = None
+        self.tools.clear()
+        self._full_access = self._browser_enabled = self._browser_available = False
+        self._commands.clear()
+        self._hardware_grant.clear()
+        if self._goal:
+            self._goal.command_labels.clear()
+            self._goal.allow_image_requests = False
+            self._goal.previous_notes = ()
+            self._goal.disable_skills()
+        self._web_search = dict(query=query, level=level, status="searching", results=[])
+        self._search_web()
+
     def _search_web(self):
         search = self._web_search
         cancelled = self._search_cancel = Event()
@@ -1096,14 +1209,19 @@ class SwarmCoordinator(QObject):
                 self._finish("failed", error)
                 return
             if search.get("level"):
+                if not self._research_offer.current():
+                    self._finish("failed", "Research access changed. The results were discarded.")
+                    return
                 search.update(result)
                 if not search.get("pages_read"):
-                    self._finish("failed", "No source pages could be read. Try a different query or use Standard effort.")
+                    self._finish("failed", search.get("error") or "No source pages could be read. Try a different query.")
                     return
             else:
                 search.update(status="completed", results=result["results"])
             self._advance()
-        self._web_job.start(fetch, received)
+        if not self._web_job.start(fetch, received):
+            self._finish("failed", "The research reader is busy. No search ran.")
+            return
         self._publish()
 
     def _begin(self, *, reclaim=False):
@@ -1171,7 +1289,8 @@ class SwarmCoordinator(QObject):
         if self.tools.names and not self._goal_image_count:
             from workspace_links import direct_preview_read
             reader = self.selected_reader()
-            if self.tools.names == {reader} and direct_preview_read(self._task):
+            if self.tools.names == {reader} and (direct_preview_read(self._task) or
+                                                 (reader == "read_web_tab" and visible_web_question(self._task))):
                 # Give one role the private preview through the normal receipt path.
                 role = next(iter(self._steps))
                 self.tools.offered.add(role)
@@ -1235,7 +1354,7 @@ class SwarmCoordinator(QObject):
         if self._pending_admission:
             self._admit()
             return
-        if self.tools.pending:
+        if self.tools.pending or (self._web_search and self._web_search["status"] == "searching"):
             self._publish()
             return
         final_step = self._steps["lead" if self._goal else "editor"]
@@ -1303,7 +1422,8 @@ class SwarmCoordinator(QObject):
                 break
             images = self._pending_images.pop(agent, [])
             messages = self._goal.begin_turn(agent, has_images=bool(images), social_reply=self._social_message,
-                                            has_tools=bool(self._account_names or self.tools.names or self._browser_enabled)
+                                            has_tools=bool(self._account_names or self.tools.names or self._browser_enabled
+                                                           or self.research_sources(agent))
                                             and not self._social_message)
             if "personal_context" in self._commands:
                 messages[0]["content"] += (" The approved personal_context result contains owner-saved notes. "
@@ -1463,6 +1583,16 @@ class SwarmCoordinator(QObject):
         if self.tools.names and not self._social_message:
             can_request = not self._goal or (self._goal.free_turns(role) > 0 and role not in self._goal.fulfilled_image_requests)
             self.tools.prepare(role, messages, can_request)
+        sources = self.research_sources(role)
+        if sources:
+            from agent_effort import research_instructions
+            example = {"action": "research", "source": sources[0],
+                       "query": "" if "site" in sources else "public keywords"}
+            messages[0]["content"] += (
+                "\n" + research_instructions(sources) +
+                " To request evidence once, return " + json.dumps(example, separators=(",", ":")) +
+                ". Allowed source values are " + ", ".join(sources) +
+                ". Wait for the evidence before citing a source.")
         if self._web_search and self._steps[role].get("context_mode") != "isolated":
             data = json.loads(messages[-1]["content"])
             if self._web_search.get("level"):
@@ -1512,14 +1642,16 @@ class SwarmCoordinator(QObject):
                 client.manager.setRedirectPolicy(QNetworkRequest.ManualRedirectPolicy)
                 client.thinking_supported = self._thinking_supported
                 client.vision_supported = self._vision_supported
-                client.allow_diagnostic_calls = bool(commands)
+                # Ollama uses the same native envelope for registry tools and
+                # fixed diagnostics. A narrowed turn can offer only a registry tool.
+                client.allow_diagnostic_calls = bool(commands) or role in self.tools.offered
                 if self._browser_enabled and role in self._click_turns:
                     client.json_schema = click_schema()
                 elif self._goal and self._goal.security_finding_count:
                     client.json_schema = self._goal.report_action_schema(role)
-                elif (self.tools.names or self._browser_enabled) and self._uses_action_protocol and role not in self._tab_answer_turns:
+                elif (self.tools.names or self._browser_enabled or sources) and self._uses_action_protocol and role not in self._tab_answer_turns:
                     client.json_schema = self.tools.action_schema(
-                        role, commands, self._goal,
+                        role, commands, self._goal, research=sources,
                         browser=self._browser_enabled and self._browser_action_available(role))
             client.event.connect(lambda event: self._event(role, client, event))
             client.failed.connect(lambda message: self._failed(role, client, message))
@@ -1623,6 +1755,9 @@ class SwarmCoordinator(QObject):
             return
         step = self._steps[role]
         text = self._completed_text(event, self._goal_replies.get(role, ""))
+        sources = self.research_sources(role)
+        if role == self._research_role:
+            self._research_role = None
         step["hit_token_limit"] = event["metrics"]["hit_token_limit"]
         rate = generation_rate(event["metrics"])
         request = None
@@ -1630,6 +1765,20 @@ class SwarmCoordinator(QObject):
                                any(row["command"] == "personal_context" and row["agent"] == role and
                                    row["status"] == "completed" for row in self._command_log))
         try:
+            # A token cap is not a completed action, even if the first call in
+            # a stream happens to parse. Preserve complete finish frames and
+            # plain preset replies without dispatching any truncated action.
+            if step["hit_token_limit"]:
+                if event.get("tool_calls"):
+                    raise ValueError("The model stopped during a tool request. No action ran.")
+                if role not in self._tab_answer_turns and (self._goal or text.lstrip().startswith(("{", "<", "```"))):
+                    try:
+                        final = json.loads(text, object_pairs_hook=_unique_action_fields)
+                    except (ValueError, RecursionError):
+                        final = None
+                    if not (isinstance(final, dict) and set(final) == {"action", "result"}
+                            and final["action"] == "finish" and isinstance(final["result"], str)):
+                        raise ValueError("The model stopped before confirming a complete response. No action ran.")
             delegated = _delegated_diagnostic(self._task)
             direct = delegated or _direct_diagnostic(self._task)
             receipt = next((row for row in self._command_log if row["command"] == direct and
@@ -1705,11 +1854,23 @@ class SwarmCoordinator(QObject):
                         pass
                 if not skill:
                     reply = diagnostic_reply(reply, event.get("tool_calls"), self._commands)
-            if self._browser_enabled:
+            if sources or self._browser_enabled or role in self.tools.requested:
                 try:
-                    action = json.loads(reply)
+                    action = json.loads(reply, object_pairs_hook=_unique_action_fields)
                 except (ValueError, RecursionError):
+                    if role in self.tools.requested and reply.lstrip().startswith("{"):
+                        raise ValueError("Return a single complete action without duplicate fields.") from None
                     action = None
+                if (role in self.tools.requested and isinstance(action, dict)
+                        and action.get("action") in ("command", "request_image", "open_url", "read_tab",
+                                                     *POINTER_ACTIONS, *SKILL_ACTIONS)):
+                    raise ValueError("Use the requested tool first. No other tools are offered on this turn.")
+                if isinstance(action, dict) and action.get("action") == "research":
+                    if step["hit_token_limit"] or reply != text.strip() or len(reply) > 2048:
+                        raise ValueError("Return one complete research request without surrounding text.")
+                    self._start_research(role, client, action, sources)
+                    return
+            if self._browser_enabled:
                 if (role in self._click_turns and isinstance(action, dict) and action.get("action") == "click_tab"
                         and type(action.get("target")) is int and action["target"] == 0):
                     reply = json.dumps({"action": "finish", "result": "No matching visible control was found."})
@@ -1730,6 +1891,8 @@ class SwarmCoordinator(QObject):
                 else:
                     request = self._preset_action(role, reply, rate)
         except ValueError as error:
+            if self._clients.get(role) is not client:
+                return
             message = str(error)
             if step["hit_token_limit"]:
                 message += " The response reached its token limit."
@@ -1855,6 +2018,10 @@ class SwarmCoordinator(QObject):
         if (not self.busy or not review or "command" not in review or review["status"] != "pending" or review["token"] != token
                 or type(approve) is not bool):
             return False
+        if approve and not self.tools.access_current():
+            self._notes_preview = ""
+            self._complete_command(review, "denied", "", "The swarm’s permissions changed.")
+            return True
         if review.get("notes_phase") == "share":
             notes, self._notes_preview = self._notes_preview, ""
             if approve:
@@ -1936,6 +2103,8 @@ class SwarmCoordinator(QObject):
     def _complete_command(self, review, status, output, error):
         if not self.busy or self._review is not review:
             return
+        if status in ("completed", "failed") and not self.tools.access_current():
+            status, output, error = "failed", "", "Swarm permissions changed. The result was discarded."
         self._review = None
         review.update(status=status, output=clip_utf8(output, 2048), error=clip_utf8(error, 500))
         self._close_command_runner()
@@ -2064,6 +2233,7 @@ class SwarmCoordinator(QObject):
         self.tools.clear()
         self._search_cancel.set()
         self._web_job.cancel()
+        self._research_offer = self._research_role = None
         if self._web_search and self._web_search["status"] == "searching":
             self._web_search["status"] = status
         self._notes_preview = ""

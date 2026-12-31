@@ -16,7 +16,7 @@ from popup_widgets import GlassMenu
 from harness_context import DEFAULT_CAP, DEFAULT_CONTEXT
 from reply_branch import branch_title
 from runtime_paths import state_dir
-from workspace_data import normalize_session
+from workspace_data import normalize_delegations, normalize_session
 
 
 def history_enabled():
@@ -34,10 +34,12 @@ def _text_turns(turns):
         # partial/error messages can contain private file contents.
         if (not turn.get("history", True) or turn.get("label") in
                 ("Terminal", "Browser", "Chat access", "Local command", "Local tool", "Benchmark",
-                 "Local Hardware", "Device check", "Command declined", "Command failed")):
+                 "Local Hardware", "Device check", "System terminal", "Memory", "Command declined", "Command failed")):
             continue
         rows.append({key: turn[key] for key in ("user", "assistant", "label", "history", "tokens_per_second")
                      if key in turn})
+        if "delegations" in turn:
+            rows[-1]["delegations"] = normalize_delegations(turn["delegations"])
     if rows and turns[0].get("branched") is True:
         rows[0]["branched"] = True
         number = turns[0].get("branch_number")
@@ -63,6 +65,7 @@ class SessionHistory(QObject):
             raise OSError("The chat history file must be private to your account.")
         self.enabled = history_enabled()
         self.keys = {}
+        self.revisions = {}
         self.excluded = set()
         self.timer = QTimer(self, singleShot=True, interval=500)
         self.timer.timeout.connect(self.flush)
@@ -139,7 +142,7 @@ class SessionHistory(QObject):
                 draft = page.pending.get("prompt", "")
             if not turns and not draft:
                 if sid in self.keys:
-                    self._delete(sid)
+                    self._delete(sid, unchanged_only=True)
                 return
             title = branch_title(turns) or " ".join((turns[0]["user"] if turns else draft)[:256].split()) or "Conversation"
             if len(title) > 96:
@@ -153,18 +156,40 @@ class SessionHistory(QObject):
             body = json.dumps({"turns": turns, "draft": draft, "history_policy": policy},
                               ensure_ascii=False, separators=(",", ":"))
             key = self.keys.get(sid)
+            stamp = revision(model, body)
+            conflict = False
             with self._connect() as db, db:
                 if key is not None:
-                    # Updating an existing row cannot resurrect a deletion from another window.
-                    db.execute("UPDATE chats SET title=?, updated=?, body=? WHERE id=? AND model=? AND body<>?",
-                               (title, time_ns(), body, key, model, body))
-                else:
+                    # Compare under the writer lock. A stale close must neither
+                    # restore a deleted row nor overwrite a newer conversation.
+                    db.execute("BEGIN IMMEDIATE")
+                    current = db.execute("SELECT body FROM chats WHERE id=? AND model=?", (key, model)).fetchone()
+                    if not current:
+                        return
+                    loaded = self.revisions.get(sid)
+                    if current[0] != body and loaded != revision(model, current[0]):
+                        if loaded == stamp:
+                            return
+                        # Both copies changed. Keep this draft as an independent
+                        # conversation without inheriting the original grant.
+                        conflict = True
+                        key = None
+                    elif current[0] != body:
+                        db.execute("UPDATE chats SET title=?, updated=?, body=? WHERE id=?",
+                                   (title, time_ns(), body, key))
+                if key is None:
                     key = uuid4().hex
                     db.execute("INSERT INTO chats VALUES (?,?,?,?,?)", (key, title, model, time_ns(), body))
-            # COMMIT can still fail after a successful INSERT. A stale key
-            # would cause every subsequent flush to update a nonexistent row.
+            # COMMIT can still fail after a successful INSERT. Never cache a
+            # fresh key or revision until the transaction has committed.
             self.keys[sid] = key
-            self.resume.save(sid, key, revision(model, body))
+            self.revisions[sid] = stamp
+            if conflict:
+                self.resume.pending.pop(sid, None)
+                self.resume.expected.pop(sid, None)
+                page._reset_command_grants()
+                page.status.setText("This chat changed in another window. Saved your edits as a separate chat.")
+            self.resume.save(sid, key, stamp)
         except (OSError, sqlite3.Error, ValueError) as exc:
             page.status.setText(f"Could not save local chat history. {exc}")
 
@@ -194,19 +219,27 @@ class SessionHistory(QObject):
                                              {"role": "assistant", "content": turn["assistant"]}))
         snapshot.update(_id=row["_id"], _title=row["_title"], _undo=(None, "Restore previous session"))
         snapshot["_resume_stamp"] = revision(row["model_path"], match[0])
+        self.revisions[row["_id"]] = snapshot["_resume_stamp"]
         return snapshot
 
-    def _delete(self, sid=None):
+    def _delete(self, sid=None, *, unchanged_only=False):
         with self._connect() as db, db:
             db.execute("PRAGMA secure_delete=ON")
             if sid is None:
                 db.execute("DELETE FROM chats")
             elif sid in self.keys:
+                if unchanged_only:
+                    db.execute("BEGIN IMMEDIATE")
+                    row = db.execute("SELECT model, body FROM chats WHERE id=?", (self.keys[sid],)).fetchone()
+                    if not row or revision(*row) != self.revisions.get(sid):
+                        return
                 db.execute("DELETE FROM chats WHERE id=?", (self.keys[sid],))
         if sid is not None:
             self.resume.remove(sid)
             self.keys.pop(sid, None)
+            self.revisions.pop(sid, None)
         else:
+            self.revisions.clear()
             self.resume.clear()
 
     def discard_session(self, sid):

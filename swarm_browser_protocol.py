@@ -31,6 +31,37 @@ CLICK_REQUEST = re.compile(
     r"\s+(?:and|then|and then)\s+)?(?:click|press|follow)\s+", re.I)
 
 
+_POLITE = r"(?:(?:please|(?:can|would|could) (?:you|u)) +)*"
+_VISIBLE_QUESTION = re.compile(
+    _POLITE + r"(?:(?:what (?:can|do) (?:you|u) see|(?:see )?what(?:['’]s| is)(?: visible)?) (?:on|in) |"
+    r"(?:read|see|summari[sz]e|describe) )"
+    r"(?:this |that |the |my )?(?:current |visible |open |active )?"
+    r"(?:browser |web )?(?:page|website|site|tab)(?: open in DREN)?[.!?]*", re.I)
+_CURL = re.compile(_POLITE + r"(?:(?:use|execute|run) +)?curl(?:\.exe)?(?=\s|$)", re.I)
+
+
+def visible_web_question(task):
+    """A short request for the contents of the selected web page, without a second action."""
+    return bool(_VISIBLE_QUESTION.fullmatch(task.strip()))
+
+
+_SCROLL = re.compile(
+    _POLITE + r"scroll +"
+    r"(?:(?:(?:the|this|that|current) +)?(?:browser +)?(?:tab|page|website|site) +)?"
+    r"(?P<direction>up|down)"
+    r"(?: +(?:(?:on|in) +)?(?:(?:the|this|that|current) +)?(?:browser +)?(?:tab|page|website|site))?"
+    r"(?:,? +(?:and then|then|and) +(?P<question>(?:tell me|what|read|summari[sz]e|describe|explain|show me)\b[^\n]*))?"
+    r"[.!?]*", re.I)
+
+
+def scroll_request(task):
+    """Only an explicit user scroll can move the selected web tab automatically."""
+    match = _SCROLL.fullmatch(task.strip())
+    if match and not re.search(r"\b(?:if|unless|instead|without|before|after|don['’]t|never|do not)\b", task, re.I):
+        return match
+    return None
+
+
 def direct_click(task):
     return bool(CLICK_REQUEST.match(task.strip()) and not re.search(
         r"\b(?:don't|do not|never|unless|if|without|instead|avoid)\b", task, re.I))
@@ -38,7 +69,12 @@ def direct_click(task):
 
 def browser_task(task):
     """A file or session tab and a question about access are not a page-reading turn."""
-    if user_urls(task) or (direct_click(task) and re.search(r"\b(?:button|link)\b", task, re.I)):
+    # URL arguments to the user's curl request belong on the tool channel.
+    if _CURL.match(task.strip()):
+        return False
+    if visible_web_question(task) or scroll_request(task) or user_urls(task):
+        return True
+    if (direct_click(task) and re.search(r"\b(?:button|link)\b", task, re.I)):
         return True
     if not BROWSER_INTENT.search(task):
         return False

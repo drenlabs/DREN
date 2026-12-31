@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 APP_ID = "org.local.dren.modelinsights.public"
 APP_ROOT = Path(os.environ.get("XDG_DATA_HOME", HOME/".local/share"))/"dren-public"
-VERSION = "2.68.33"
+VERSION = "2.68.38"
 DEST = APP_ROOT/"releases"/VERSION
 FILES = runpy.run_path(str(ROOT/"packaging/public_files.py"))["REQUIRED_FILES"]
 

@@ -159,19 +159,24 @@ class _Reply:
         else:
             box.translate(0, area.center().y() - box.center().y())
         # Reserve the unfolding prompt, including a side-docked or moving panel.
-        avoid = QRect(area.center().x() - 284, area.top(), 568, 96)
+        avoid = [QRect(area.center().x() - 284, area.top(), 568, 96)]
         if isinstance(panel, QWidget) and panel.isVisible() and panel.screen() is screen:
             anchor = getattr(panel, "_positioner", None)
             origin = anchor.logical_position() if anchor else panel.pos()
             size = panel.size().expandedTo(getattr(panel, "_destination_size", panel.size()))
-            actual = QRect(origin - screen.geometry().topLeft(), size)
-            avoid = avoid.united(actual)
-        if box.intersects(avoid.adjusted(-14, -14, 14, 14)):
-            box.moveTop(avoid.bottom() + 18)
-        if not area.contains(box):
-            return False
-        self.box = box
-        return True
+            avoid.append(QRect(origin - screen.geometry().topLeft(), size))
+        # Keep the requested side. A moved panel can leave a usable gap
+        # between itself and the top entry, including above a bottom dock.
+        tops = [box.top()]
+        for rect in avoid:
+            tops.extend((rect.top() - box.height() - 17, rect.bottom() + 18))
+        for y in sorted(tops, key=lambda value: abs(value - box.top())):
+            candidate = box.translated(0, y - box.top())
+            if area.contains(candidate) and not any(
+                    candidate.intersects(rect.adjusted(-14, -14, 14, 14)) for rect in avoid):
+                self.box = candidate
+                return True
+        return False
 
     def paint(self, p, progress):
         rect = QRectF(self.box)

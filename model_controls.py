@@ -21,8 +21,6 @@ from popup_widgets import GlassMenu, _sample_backdrop
 _LABELS = {"none": "Off", "xhigh": "Extra high", "max": "Max", "default": "Standard",
            "priority": "Fast", "ultrafast": "Ultrafast"}
 _LOCAL = "ollama_effort"
-_AGENT_LEVELS = ("standard", "high", "max")
-_AGENT_TIPS = ("Use enabled tools without an extra search.", "Check the web.", "Check the web and papers.")
 
 
 def _label(value):
@@ -208,7 +206,7 @@ class _OptionsMenu(GlassMenu):
     def build(self, owner, name, field, choices, speeds):
         self.clear()
         self.slider = self.persistent_button = self.summary_button = None
-        self.agent_slider = self.style_slider = self.agent_action = None
+        self.style_slider = self.style_action = None
         self.speed_actions = []
         self.speed_warning = None
         self.field = field
@@ -242,8 +240,8 @@ class _OptionsMenu(GlassMenu):
                 for value in levels:
                     self.add_choice(owner, field, value)
 
-        if owner._agent_enabled:
-            self._add_agent_section(owner, width, px)
+        if owner._answer_detail_enabled:
+            self._add_answer_detail(owner, width, px)
 
         # Grow away from the composer, keeping the disclosure under the pointer.
         self.detail_actions = [a for a in self.actions()
@@ -317,7 +315,7 @@ class _OptionsMenu(GlassMenu):
         for action in self.detail_actions:
             self._visible(action, expanded)
         if self.slider is not None:
-            # Move the same control above the two extra settings, retaining
+            # Move the same control above the other settings, retaining
             # its value, preview connections and input handling.
             self.slider.compact = not expanded
             self.slider.setParent(self.effort_label.parentWidget() if expanded else self.rail_action.defaultWidget())
@@ -348,36 +346,25 @@ class _OptionsMenu(GlassMenu):
         self._reposition()
         self.details_button.setFocus(Qt.OtherFocusReason)
 
-    def _add_agent_section(self, owner, width, px):
-        self.agent_action, section = self._panel(width)
+    def _add_answer_detail(self, owner, width, px):
+        self.style_action, section = self._panel(width)
+        self.style_heading, self.style_label = self._heading(section, px, px(4), "Answer detail")
+        slider = self.style_slider = EffortSlider(
+            LEVELS, ("Auto", "Concise", "Standard", "Detailed"), owner.response_verbosity(), secondary=True)
+        slider.setParent(section)
+        slider.setAccessibleName(self.style_heading.text())
+        slider.setToolTip("  →  ".join(slider.labels))
+        slider.setGeometry(px(5), self.style_heading.geometry().bottom() + 1, width - px(10), px(35))
+        section.setFixedHeight(slider.geometry().bottom() + 1 + px(3))
+        slider.installEventFilter(self)
+        slider.sliderPressed.connect(lambda: self.setActiveAction(self.style_action))
+        slider.preview.connect(self.style_label.setText)
+        self.style_label.setText(slider.accessibleDescription())
 
-        def control(y, title, levels, labels, current, select):
-            heading, value = self._heading(section, px, px(y), title)
-            slider = EffortSlider(levels, labels, current, secondary=True)
-            slider.setParent(section)
-            slider.setAccessibleName(title)
-            slider.setGeometry(px(5), heading.geometry().bottom() + 1, width - px(10), px(35))
-            slider.installEventFilter(self)
-            slider.sliderPressed.connect(lambda: self.setActiveAction(self.agent_action))
-            slider.preview.connect(value.setText)
-            value.setText(slider.accessibleDescription())
-
-            def commit(index):
-                if (self.isVisible() and owner.isEnabled() and slider in (self.agent_slider, self.style_slider)
-                        and 0 <= index < len(levels)):
-                    select(levels[index])
-            slider.valueChanged.connect(commit)
-            return heading, value, slider
-
-        _, self.agent_label, self.agent_slider = control(
-            4, "Agent effort", _AGENT_LEVELS, tuple(map(_label, _AGENT_LEVELS)),
-            owner.agent_effort(), owner._select_agent)
-        self.agent_slider.setToolTip("High checks the web. Max adds papers.")
-        self.style_heading, self.style_label, self.style_slider = control(
-            64, "Answer detail", LEVELS, ("Auto", "Concise", "Standard", "Detailed"),
-            owner.response_verbosity(), owner._select_style)
-        self.style_slider.setToolTip("Auto  →  Concise  →  Standard  →  Detailed")
-        section.setFixedHeight(px(124))
+        def commit(index):
+            if self.isVisible() and owner.isEnabled() and self.style_slider is slider and 0 <= index < len(LEVELS):
+                owner._select_style(LEVELS[index])
+        slider.valueChanged.connect(commit)
 
     def add_choice(self, owner, field, value):
         action = self.addAction(_label(value))
@@ -397,8 +384,8 @@ class _OptionsMenu(GlassMenu):
 
     def _show_speeds(self, expand):
         self.speed_button.setChecked(expand)
-        if self.agent_action and self.parentWidget().window().width() <= 500:
-            self._visible(self.agent_action, not expand)
+        if self.style_action and self.parentWidget().window().width() <= 500:
+            self._visible(self.style_action, not expand)
         self._visible(self.speed_warning, expand)
         for action in self.speed_actions:
             action.setVisible(expand)
@@ -433,12 +420,9 @@ class _OptionsMenu(GlassMenu):
         self.speed_button.setToolTip(speed)
         self.speed_button.setAccessibleName(speed)
         self.reset_button.setEnabled(owner.has_overrides())
-        if self.agent_slider is not None:
-            self.agent_slider.set_active(owner.agent_effort())
+        if self.style_slider is not None:
             self.style_slider.set_active(owner.response_verbosity())
-            self.agent_slider.set_speed(tier)
             self.style_slider.set_speed(tier)
-            self.agent_label.setToolTip(_AGENT_TIPS[self.agent_slider.value()])
         for action in self.actions():
             data = action.data()
             if data:
@@ -490,7 +474,7 @@ class _OptionsMenu(GlassMenu):
         key = event.key()
         if key in (Qt.Key_Tab, Qt.Key_Backtab):
             buttons = [self.slider, self.details_button, self.speed_button, self.model_button, self.reset_button,
-                       self.persistent_button, self.agent_slider, self.style_slider]
+                       self.persistent_button, self.style_slider]
             order = [b for b in buttons if b and b.isVisible() and b.isEnabled()]
             step = -1 if key == Qt.Key_Backtab or event.modifiers() & Qt.ShiftModifier else 1
             # Keys already address the slider on open. With no slider, let
@@ -500,7 +484,7 @@ class _OptionsMenu(GlassMenu):
             self.setActiveAction(None)
             order[(current+step) % len(order)].setFocus(Qt.TabFocusReason)
             return
-        for slider in (self.agent_slider, self.style_slider, self.slider):
+        for slider in (self.style_slider, self.slider):
             if slider is None:
                 continue
             if key == Qt.Key_Escape:
@@ -558,8 +542,7 @@ class ModelControls(ComposerModelButton):
         self.popup = _OptionsMenu(self, anchored=True)
         self.popup.setToolTipsVisible(True)
         self._prefs = self._profile = None
-        self._agent_enabled = False
-        self._agent_effort = "standard"
+        self._answer_detail_enabled = False
         self._verbosity = "automatic"
         self.effort_field, self.speed_field = api_controls.fields(None)
         self._toggle = None
@@ -581,13 +564,11 @@ class ModelControls(ComposerModelButton):
         if match:
             name = f"GPT-{match[1]} {match[2].capitalize()}"
         if switched or name != self._name or details != self._details:
-            self._select_agent("standard")
             self._select_style("automatic")
         super().set_model_name(name, switched, details=details)
 
     def set_route(self, profile, store, *, reasoning_required=False):
         self._reasoning_required = reasoning_required
-        self._agent_effort = "standard"
         if self._toggle is not None:
             self._toggle.toggled.disconnect(self._local_changed)
             self._toggle = None
@@ -603,18 +584,19 @@ class ModelControls(ComposerModelButton):
         self._profile = dict(profile or {})
         self._reload()
 
-    def enable_agent_effort(self, enabled=True):
+    def enable_answer_detail(self, enabled=True):
         """Use only for selected models. The empty composer opens the picker directly."""
-        if self._agent_enabled == bool(enabled):
+        if self._answer_detail_enabled == bool(enabled):
             return
         self.popup.hide()
-        self._agent_enabled = bool(enabled)
-        self._agent_effort = "standard"
+        self._answer_detail_enabled = bool(enabled)
         self._caption()
 
+    enable_agent_effort = enable_answer_detail
+
     def agent_effort(self):
-        """Per-composer research choice, separate from provider request settings."""
-        return self._agent_effort
+        """Legacy callers receive the neutral default. Research is a model decision."""
+        return "standard"
 
     def response_verbosity(self):
         return self._verbosity
@@ -627,11 +609,7 @@ class ModelControls(ComposerModelButton):
                 self.popup.sync(self)
 
     def _select_agent(self, level):
-        if self._agent_enabled and level in _AGENT_LEVELS and self._agent_effort != level:
-            self._agent_effort = level
-            self._caption()
-            if self.popup.isVisible():
-                self.popup.sync(self)
+        """Ignore obsolete research selections from older callers."""
 
     def set_local(self, toggle, metadata):
         """Use the existing local thinking switch and only advertised named levels."""
@@ -746,51 +724,12 @@ class ModelControls(ComposerModelButton):
             label = {"on": "Thinking", "off": "Off"}.get(self._active(_LOCAL), _label(self._active(_LOCAL)))
         if not self._choices:
             label = ""
-        if self._agent_enabled:
-            parts.append("Agent effort " + _label(self._agent_effort))
+        if self._answer_detail_enabled:
             parts.append("Answer detail " + self._verbosity.title())
-            if self._agent_effort != "standard":
-                scope = "Web" if self._agent_effort == "high" else "Research"
-                label = " · ".join(filter(None, (label, scope)))
         self.set_variant(label, ", ".join(parts))
 
-    def _draw_caption(self, painter):
-        # Keep the model and reasoning legible when the floating composer
-        # can't fit a third word. The tooltip and accessible name stay full.
-        effort, separator, _ = self._variant.partition(" · ")
-        metrics = self.fontMetrics()
-        model = self._name.partition(" ")[0] if self._name.startswith("GPT-") else self._name
-        available = self.width() - 14
-        if not separator or metrics.horizontalAdvance(model + " " + self._variant) <= available:
-            return super()._draw_caption(painter)
-        painter.save()
-        painter.setFont(self.font())
-        painter.setClipRect(self.rect())
-        colors = theme().colors
-        status = QColor(self.popup.accent() if self.isEnabled() else colors["quiet"])
-        ink = QColor(colors["ink" if self.isEnabled() else "quiet"])
-        if effort == "Persistent":
-            effort = "∞"
-        text = metrics.elidedText(effort, Qt.ElideRight, max(0, available - 53))
-        suffix = " " + text
-        remaining = available - 18 - metrics.horizontalAdvance(suffix)
-        model = metrics.elidedText(model, Qt.ElideRight, max(0, remaining))
-        x = 7 + (remaining - metrics.horizontalAdvance(model)) / 2
-        y = (self.height() + metrics.ascent() - metrics.descent()) / 2
-        painter.setPen(ink)
-        painter.drawText(QPointF(x, y), model)
-        x += metrics.horizontalAdvance(model)
-        painter.setPen(status)
-        painter.drawText(QPointF(x, y), suffix)
-        painter.translate(x + metrics.horizontalAdvance(suffix) + 10, self.height()/2 - 1)
-        painter.setPen(QPen(status, 1.5, Qt.SolidLine, Qt.RoundCap))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(QPointF(), 4.6, 4.6)
-        painter.drawLine(QPointF(3.5, 3.5), QPointF(7, 7))
-        painter.restore()
-
     def has_overrides(self):
-        if self._agent_effort != "standard" or self._verbosity != "automatic":
+        if self._verbosity != "automatic":
             return True
         if self._toggle is not None:
             return (self._local_level, self._toggle.isChecked()) != self._local_default
@@ -800,7 +739,6 @@ class ModelControls(ComposerModelButton):
         if not self.isEnabled():
             return
         if field is None:
-            self._select_agent("standard")
             self._select_style("automatic")
         if not self._choices:
             return
@@ -831,7 +769,7 @@ class ModelControls(ComposerModelButton):
     def show_options(self):
         if not self.isEnabled():
             return
-        if not self._choices and not self._agent_enabled:
+        if not self._choices and not self._answer_detail_enabled:
             self.picker_requested.emit()
             return
         menu = self.popup

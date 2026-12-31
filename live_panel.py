@@ -18,6 +18,7 @@ from backend import OllamaClient
 from chat_controls import chat_model_title
 from glass_theme import _rgba, theme
 from live_assist import (
+    _STOP_COMMANDS, _STOP_TASK,
     action_label, action_schema, command_text, live_messages, needs_review, parse_action, same_target, wants_guidance,
 )
 from live_desktop import DesktopSurface, application_for, has_app_search, mentioned_applications, search_application
@@ -30,8 +31,7 @@ from local_assist_model import VerifiedLocalModel, _direct, transport_endpoint
 from popup_widgets import GlassChoiceBox, GlassDialog
 
 
-_STOP_TASK = {"stop", "cancel", "stop task", "stop the task", "stop working", "stop now"}
-_STOP_COMMANDS = _STOP_TASK | {"stop listening", "stop sharing", "end live"}
+_DISMISS_QUESTION = {"never mind", "nevermind", "no, never mind", "no never mind", "cancel that"}
 
 
 def _panel_style(c):
@@ -165,6 +165,7 @@ class LivePanel(GlassDialog):
         self._session = False
         self._folded = False
         self._transcribing = False
+        self._discard_speech = False
         self.waiting_for = ""
         self._launch_background = QImage()
         self._desktop_reply = ""
@@ -189,6 +190,7 @@ class LivePanel(GlassDialog):
         self._launch_armed = False
         self._sharing = False
         self.frame = QImage()
+        self._last_frame_at = 0.
         self.observed = QImage()
         self.instruction = ""
         self.previous = deque(maxlen=6)
@@ -197,6 +199,9 @@ class LivePanel(GlassDialog):
         self.application = None
         self.next_step = QTimer(self, singleShot=True)
         self.next_step.timeout.connect(self._observe_next)
+        self._typing = None
+        self._key_timer = QTimer(self, singleShot=True, interval=25)
+        self._key_timer.timeout.connect(self._type_next)
         self.countdown = QTimer(self, interval=1000)
         self.countdown.timeout.connect(self._countdown)
         self.model = self._ollama = VerifiedLocalModel(self)
@@ -220,6 +225,7 @@ class LivePanel(GlassDialog):
         self._awaiting_catalog = False
         self._tool_failures = 0
         self._verifying = False
+        self._input_frame_key = None
         self._performed = []
         self._before_labels = None
         self.overlay = DesktopOverlay(self)
@@ -428,11 +434,13 @@ class LivePanel(GlassDialog):
             self.bar.update()
 
     def _forget(self):
+        self._discard_utterance()
         self._cancel_step()
         self.previous.clear()
         self._status("Live history cleared.")
 
     def _discard_task(self):
+        self._discard_utterance()
         # Dismissing a question must also retire its pending goal. Keep earlier
         # completed actions so an unrelated follow-up can still refer to them.
         while self.previous and ("question" in self.previous[-1] or "pending_review" in self.previous[-1]
@@ -450,6 +458,9 @@ class LivePanel(GlassDialog):
 
     def _takeover(self):
         if not self.instruction or not self.apply.isHidden() or self.countdown.isActive():
+            return
+        if self._typing is not None:
+            self._error("Typing interrupted. Check the text before continuing.")
             return
         self.previous.append({"request": self.instruction, "status": "paused by user takeover"})
         self._cancel_step()
@@ -772,7 +783,10 @@ class LivePanel(GlassDialog):
         launch = self._waiting_launcher
         if old is not None:
             self.stop()
-            self.prompt.clear()
+            # A draft entered while the saved selection loads has no previous
+            # recipient. Keep it visible for an explicit send after discovery.
+            if not (launch and not old[0]):
+                self.prompt.clear()
             if self.catalog:
                 self.catalog.close()
                 self.catalog.deleteLater()
@@ -1017,6 +1031,7 @@ class LivePanel(GlassDialog):
 
     def _reset_utterance(self):
         self._transcribing = False
+        self._discard_speech = False
         self.heard.clear()
         self.heard.hide()
         self.mic.levels = [0.] * 5
@@ -1043,8 +1058,23 @@ class LivePanel(GlassDialog):
         self._muted()
         self._status(self.note.text() if self.instruction or self.waiting_for else text)
 
+    def _discard_utterance(self):
+        # A typed request or a dismissal supersedes an unfinished phrase.
+        # Ignore its delayed transcript until the recognizer ends the phrase.
+        if self._transcribing:
+            self._discard_speech = True
+            self._transcribing = False
+            self.heard.hide()
+            self._hint()
+
     def _partial_voice(self, text):
         if not self.mic.isChecked():
+            return
+        if self._discard_speech:
+            # An empty partial is the recognizer's end-of-utterance without
+            # a transcript. The next phrase belongs to a new request.
+            if not text:
+                self._discard_speech = False
             return
         self._transcribing = bool(text)
         if text:
@@ -1061,18 +1091,29 @@ class LivePanel(GlassDialog):
     def _voice_instruction(self, text):
         if not self.mic.isChecked() or not text.strip():
             return
+        discarded, self._discard_speech = self._discard_speech, False
         self._transcribing = False
         self.heard.hide()
         self._hint()
         if text.strip().casefold().rstrip(" .!?") in _STOP_COMMANDS:
             self._submit(text.strip())
+        elif discarded:
+            return
         elif self.prompt.text().strip():
             self.prompt.insert(" " + text)
         else:
             self._submit(text.strip())
 
     def _steer(self):
-        if self.instruction or self.proposal:
+        if self._pending_start and self._pending_start[-1]:
+            # Preserve the requested session settings while withdrawing the
+            # old instruction. An in-progress edit is never a submission.
+            self._pending_start = (*self._pending_start[:3], "")
+            self._status("Checking the Chat model…")
+        elif self._share_request and self._share_request[-1]:
+            _, guide, microphone, _ = self._share_request
+            self._request_sharing(guide, microphone, "")
+        elif self.instruction or self.proposal:
             self.previous.append({"request": self.instruction, "status": "superseded"})
             self._cancel_step()
             self._status("Paused. Send your new instruction to continue.")
@@ -1099,12 +1140,15 @@ class LivePanel(GlassDialog):
         self._named_apps = ()
         self.apply.setText("Apply once")
         self.next_step.stop()
+        self._key_timer.stop()
+        self._typing = None
         self.countdown.stop()
         self.locator.cancel()
         self.reader.cancel()
         self.model_delay.stop()
         self._lookup = None
         self._read_pending = self._awaiting_catalog = self._verifying = False
+        self._input_frame_key = None
         self._performed.clear()
         self._before_labels = None
         self.model.cancel()
@@ -1149,10 +1193,11 @@ class LivePanel(GlassDialog):
 
     def submit(self):
         request = self.prompt.text().strip()
-        if self._waiting_launcher:
+        stopping = request.casefold().rstrip(" .!?") in _STOP_COMMANDS
+        if self._waiting_launcher and not stopping:
             self._status("Waiting for Chat. Your text will stay here until you send it.")
             return
-        if not self.ready and not self._checking and request.casefold() not in _STOP_COMMANDS:
+        if not self.ready and not self._checking and not stopping:
             self._status(self.blocked or "Select a model in Chat to use Live.")
             return
         if not request:
@@ -1185,12 +1230,14 @@ class LivePanel(GlassDialog):
     def _submit(self, request):
         # Only immediate interruption and privacy controls bypass the model.
         # A desktop request (including a follow-up) never selects its own tool.
+        self._discard_utterance()
         stop = request.strip().casefold().rstrip(" .!?")
         if stop == "stop listening" and self._session:
             if self.mic.isChecked():
                 self.mic.click()
             return
-        if stop in _STOP_TASK and (self._session or self.waiting_for):
+        if ((stop in _STOP_TASK and (self._session or self.waiting_for))
+                or (self.waiting_for == "model" and stop in _DISMISS_QUESTION)):
             self._discard_task()
             return
         if stop in _STOP_COMMANDS:
@@ -1229,6 +1276,10 @@ class LivePanel(GlassDialog):
         if covered:
             self._uncover(self._begin)
         else:
+            # Idle polling can leave a newer frame (or a revocation) queued
+            # when the user submits a follow-up from the bar.
+            if self.watching:
+                self.desktop.refresh()
             self._begin()
 
     def _uncover(self, continuation):
@@ -1268,6 +1319,7 @@ class LivePanel(GlassDialog):
             return
         first = self.frame.isNull()
         self.frame = image
+        self._last_frame_at = monotonic()
         if first and self.desktop.guide_only:
             self._muted()
         if first and self.instruction and not self.proposal:
@@ -1302,6 +1354,10 @@ class LivePanel(GlassDialog):
     def _screen_text(self, labels):
         if self._read_pending and self.instruction:
             self._read_pending = False
+            if not self._current(self.endpoint, self.model_name):
+                self.stop()
+                self._status("The Chat model changed. Reopen Live to reconnect.")
+                return
             self._plan(labels or [])
 
     def _plan(self, labels=None):
@@ -1322,6 +1378,7 @@ class LivePanel(GlassDialog):
             return live_messages(self.instruction, self.guide, list(self.previous), frame=self.observed,
                                  preferences=self.preferences.text(), labels=labels,
                                  completed_steps=self._session_steps, verifying=self._verifying,
+                                 performed=self._performed,
                                  before_labels=self._before_labels, clarifications=tuple(self._clarifications),
                                  applications=names, launch_only=self._launch_only,
                                  search_result=self._search_app, desktop_search=bool(names and has_app_search()))
@@ -1399,7 +1456,9 @@ class LivePanel(GlassDialog):
                 return
             self.previous.append({"request": self.instruction, "remaining": action["message"]})
             self._verifying = False
-            self._observe()
+            self.desktop.refresh()
+            if self.instruction and self.watching:
+                self._observe()
         elif kind == "disconnect_display":
             self.close()
         elif kind == "close_dren":
@@ -1606,6 +1665,8 @@ class LivePanel(GlassDialog):
                 self.overlay.clear()
                 self._tool_failed(action, f"Could not open {app.get_name()}. Check its installation.")
             else:
+                if not self.instruction or not self.watching:
+                    return
                 self.overlay.pulse()
                 self._record_input(action, delay=450)
             return
@@ -1658,22 +1719,78 @@ class LivePanel(GlassDialog):
                         self._error("Move the Live bar away from that control and try again.")
                         return
                 self.desktop.click(action["x"] / 1000, action["y"] / 1000)
-                if self._show_pointer(action, 0):
+                if self.instruction and self.watching and self._show_pointer(action, 0):
                     self.overlay.pulse()
             elif kind == "scroll":
                 self.desktop.scroll(action["steps"])
             elif kind == "press":
                 self.desktop.press(action["key"])
             elif kind == "type":
-                self.desktop.type_text(action["text"])
+                self._typing = (action, 0, None, 0.)
+                self._status("Typing…")
+                self._type_next()
+                return
         except (ValueError, RuntimeError) as exc:
-            self._error(str(exc))
+            if self.instruction:
+                self._error(str(exc))
+            return
+        if not self.instruction or not self.watching:
             return
         opening = bool(self._search_app)
         self._end_search()
         self._record_input(action, delay=1300 if opening else 60)
 
+    def _type_next(self):
+        # Give Qt a turn between small groups of balanced key pairs. A Stop,
+        # takeover or closed portal must discard the unsent suffix. Never
+        # automatically retry a partially typed line.
+        pending = self._typing
+        if pending is None:
+            return
+        action, offset, last_frame, deadline = pending
+        if offset:
+            self.desktop.refresh()
+            if self._typing is not pending:
+                return
+        if (not self.watching or self.guide or not self._current(self.endpoint, self.model_name)
+                or QApplication.activeWindow() is not None):
+            self._error("Typing interrupted. Check the text and the focused window.")
+            return
+        if offset:
+            # The field can lose focus without any mouse movement. Do not
+            # send the next batch before we can check the updated display.
+            if self.desktop.input_pending or self.frame.cacheKey() == last_frame:
+                if monotonic() < deadline:
+                    self._key_timer.start()
+                else:
+                    self._error("Typing interrupted. No updated view of the field arrived.")
+                return
+            if not same_target(self.observed, self.frame, action):
+                self._error("Typing interrupted. The target changed. Check the field before continuing.")
+                return
+        last_frame = self.frame.cacheKey()
+        text = action["text"]
+        part = text[offset:offset+12]
+        try:
+            self.desktop.type_text(part)
+        except (ValueError, RuntimeError) as exc:
+            if self._typing is pending:
+                self._error(str(exc))
+            return
+        if self._typing is not pending:
+            return
+        offset += len(part)
+        if offset < len(text):
+            self._typing = (action, offset, last_frame, monotonic() + 2.)
+            self._key_timer.start()
+        else:
+            self._typing = None
+            self._record_input(action)
+
     def _record_input(self, action, delay=60):
+        # The target may have refreshed during review. Only a frame received
+        # after dispatch can serve as evidence of this input's result.
+        self._input_frame_key = self.frame.cacheKey()
         self._session_steps += 1
         self._performed.append(action)
         self.previous.append({"request": self.instruction, "performed": action})
@@ -1684,7 +1801,7 @@ class LivePanel(GlassDialog):
         self.next_step.start(max(delay, 295) if self.overlay.visible else delay)
 
     def _observe_next(self):
-        if not self._sharing or not self.instruction:
+        if not self._sharing or not self.instruction or self._input_frame_key is None:
             return
         if self.overlay.visible:
             self.next_step.start(40)
@@ -1692,15 +1809,25 @@ class LivePanel(GlassDialog):
         self.desktop.refresh()
         if not self.instruction or not self.watching:
             return
-        if self.frame.cacheKey() == self.observed.cacheKey():
-            if monotonic() - self.sent_at > 3:
-                if self._performed and self._performed[-1]["action"] == "launch":
+        now = monotonic()
+        elapsed = now - self.sent_at
+        if self.desktop.input_pending or self.frame.cacheKey() in (self._input_frame_key, self.observed.cacheKey()):
+            if elapsed > 3:
+                if self.desktop.input_pending:
+                    self._error("The desktop has not confirmed the input. Check the result before continuing.")
+                elif self._performed and self._performed[-1]["action"] == "launch":
                     name = self._performed[-1]["name"]
                     self._error(f"Asked {name} to open. No new screen frame arrived to confirm it.")
                 else:
                     self._error("No new screen frame arrived. Check the result before continuing.")
             else:
                 self.next_step.start(55)
+            return
+        # A coalesced redraw can still contain just the first batch of keys.
+        # Wait for a quiet frame, but don't block on a blinking caret or video.
+        if (self._performed[-1]["action"] == "type" and elapsed < 1.2
+                and (elapsed < .15 or now - self._last_frame_at < .08)):
+            self.next_step.start(40)
             return
         if not self._launch_background.isNull():
             # KRunner closes as soon as a result is selected. The desktop
@@ -1712,6 +1839,8 @@ class LivePanel(GlassDialog):
                     self._error("Clicked the app in desktop search. No new window was visible to confirm it.")
                 return
             self._launch_background = QImage()
+        self.next_step.stop()
+        self._input_frame_key = None
         self._verifying = True
         self._observe()
 

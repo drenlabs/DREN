@@ -39,7 +39,6 @@ def summary(row, key, store=recorder):
         prefs = req["preferences"]
         return (
             f"{req['provider']}  /  {req['model']}\n"
-            f"Agent effort   {prefs.get('agent_effort', 'standard')}\n"
             f"Answer detail  {prefs.get('answer_detail', 'automatic')}  ·  {prefs.get('detail_method', 'automatic')}\n"
             f"Output cap     {req['requested'].get('max_new_tokens', 'model default')}\n"
             f"DREN context   {req['requested'].get('context', 'unavailable')}\n\n"

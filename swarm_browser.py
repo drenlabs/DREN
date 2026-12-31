@@ -45,6 +45,7 @@ class SwarmBrowserDock(QSplitter):
     visibility_changed = Signal(bool)
     tab_revealed = Signal()
     chat_text_selected = Signal(dict)
+    chat_read_cancelled = Signal()
     file_selection_requested = Signal(str)
     chat_image_selected = Signal(dict, QImage)
     chat_navigation_finished = Signal(object, bool)
@@ -81,6 +82,7 @@ class SwarmBrowserDock(QSplitter):
         self._chat_navigations = set()
         self._opening = self._clicking = None
         self._consented = None
+        self._read_cursor = None
         # Only WebEngine panes are eligible to share, in last-used order.
         self._browsers = []
 
@@ -212,7 +214,8 @@ class SwarmBrowserDock(QSplitter):
         if self._request:
             self._resolve("denied")
         self._chat_navigations.clear()
-        self._target_page = self._consented = None
+        self._target_page = self._read_cursor = None
+        self._cancel_chat_read()
         self._clear()
         self.engine = engine
         self.request_host = page
@@ -354,12 +357,19 @@ class SwarmBrowserDock(QSplitter):
         self._automatic = True
         self._use_pointer(self._request)
 
+    def _cancel_chat_read(self):
+        # Chromium can discard an asynchronous capture on navigation or hide.
+        # Drop the matching composer wait so it cannot retain browser control.
+        if self._consented is not None and self.request_engine is None:
+            self._consented = None
+            self.chat_read_cancelled.emit()
+
     def set_chat_sharing(self, available, *, vision=False):
         if self.request_engine is not None:
             return
         self._chat_allowed, self._chat_vision = available, vision
         if not available:
-            self._consented = None
+            self._cancel_chat_read()
         current = self.active_browser()
         for tab in self._browsers:
             tab.set_sharing_available(available and tab is current, vision=vision and tab is current)
@@ -432,7 +442,13 @@ class SwarmBrowserDock(QSplitter):
                 pane.view.stop()
 
     def hideEvent(self, event):
+        self._read_cursor = None
+        self._cancel_chat_read()
         self.cancel_chat_action()
+        if self._consented and self._read_pending():
+            # The hidden pane invalidates its Chromium callback, so the
+            # coordinator needs a terminal result before another selection.
+            self._resolve("denied")
         super().hideEvent(event)
 
     def show_workspace(self):
@@ -595,7 +611,8 @@ class SwarmBrowserDock(QSplitter):
         self.panel.setVisible(visible)
         if self.request_engine is None:
             if not visible:
-                self._consented = None
+                self._read_cursor = None
+                self._cancel_chat_read()
             self.set_chat_sharing(self._chat_allowed, vision=self._chat_vision)
         if visible and not self._embedded:
             self._arrange(True)
@@ -767,6 +784,7 @@ class SwarmBrowserDock(QSplitter):
             self.set_browser_visible(False)
 
     def _selected_tab(self, index):
+        self._read_cursor = None
         pane = self.tabs.widget(index)
         if self._agent_targets and self._agent_targets[0] is not pane:
             self._agent_targets = None
@@ -897,6 +915,11 @@ class SwarmBrowserDock(QSplitter):
             if not result or not self._target_matches(pane, request):
                 self._resolve("error", error="The page changed. Request the visible tab again.")
                 return
+            if name == "scroll_tab" and not result.get("moved"):
+                self._target_page = None
+                edge = "top" if request["direction"] == "up" else "bottom"
+                self._resolve("error", error=f"Couldn’t scroll further toward the {edge} of the visible page.")
+                return
             clicking = name == "click_tab"
             if clicking:
                 # Chromium presents the new viewport after Qt has laid out
@@ -1013,7 +1036,7 @@ class SwarmBrowserDock(QSplitter):
                 self._resolve("denied")
                 return
             self._consented = self._request["id"], pane, "text"
-            pane.share_page()
+            pane.share_page(pointer=bool(request.get("for_scroll")))
             return
         self.set_browser_visible(True)
         if self.tabs.currentWidget() not in self._browsers:
@@ -1044,6 +1067,7 @@ class SwarmBrowserDock(QSplitter):
         if target:
             self._target_page = None
         if sharing:
+            self._cancel_chat_read()
             self._consented = None
         # A redirect or an approved click may itself navigate. In that case
         # only unconfirmed targets and reads of the old document are stale.
@@ -1088,7 +1112,7 @@ class SwarmBrowserDock(QSplitter):
             if screenshot:
                 pane.share_screenshot()
             else:
-                pane.share_page(pointer=pointer)
+                pane.share_page(pointer=pointer or bool((self._request or {}).get("for_scroll")))
 
     def _can_deliver(self, pane, kind):
         pending = self._read_pending() or (self.request_engine is None and self._chat_allowed
@@ -1126,7 +1150,7 @@ class SwarmBrowserDock(QSplitter):
     def _extraction_failed(self, pane, error):
         if self._can_deliver(pane, "text") or self._can_deliver(pane, "screenshot"):
             if self.request_engine is None:
-                self._consented = None
+                self._cancel_chat_read()
                 self._message(error)
             else:
                 self._resolve("error", error=error)

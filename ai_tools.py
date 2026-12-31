@@ -26,7 +26,9 @@ from diffusion_tool import DIFFUSION_TOOL_DEFINITIONS, DIFFUSION_TOOL_NAMES, exe
 from weight_tools import WEIGHT_TOOL_DEFINITIONS, WEIGHT_TOOL_NAMES, execute_weight_tool
 from swarm_skills import SKILL_ACTIONS, skill_action
 
-FULL_ACCESS_TOOLS = frozenset({"run_command"})
+from device_tools import DEVICE_DEFINITIONS, DEVICE_NAMES, execute_device
+
+FULL_ACCESS_TOOLS = frozenset({"run_command"}) | DEVICE_NAMES
 MAX_ARGUMENT_BYTES = 64 * 1024
 MAX_RESULT_BYTES = 24 * 1024
 MAX_TOOL_RUNS = 8
@@ -77,6 +79,7 @@ for _item in TOOL_DEFINITIONS:
     _item["function"]["requires_confirmation"] = False
 TOOL_DEFINITIONS += LAB_TOOL_DEFINITIONS + WORKSPACE_TOOL_DEFINITIONS + WEIGHT_TOOL_DEFINITIONS
 TOOL_DEFINITIONS += SEARCH_TOOL_DEFINITIONS + IMAGE_TOOL_DEFINITIONS + DIFFUSION_TOOL_DEFINITIONS
+TOOL_DEFINITIONS += DEVICE_DEFINITIONS
 TOOL_NAMES = tuple(item["function"]["name"] for item in TOOL_DEFINITIONS)
 TOOL_TITLES = {item["function"]["name"]: item["function"]["title"] for item in TOOL_DEFINITIONS}
 
@@ -111,8 +114,8 @@ TAB_DEFINITIONS = {
         {"format": {"type": "string", "enum": ["text", "structure", "controls"]},
          "offset": {"type": "integer", "minimum": 0}}),
     "navigate_web_tab": _definition(
-        "navigate_web_tab", "Navigate web tab", "Use the visible DREN pointer. First read the tab with format=controls. "
-        "Point or click by target number, or scroll by direction. Read controls again after navigation.",
+        "navigate_web_tab", "Navigate web tab", "Use the visible DREN pointer. Scroll up or down to read the new viewport. "
+        "Before pointing or clicking read format=controls for fresh target numbers. Re-read after navigation.",
         {"action": {"type": "string", "enum": ["point", "click", "scroll"]},
          "target": {"type": "integer", "minimum": 1, "maximum": 24},
          "direction": {"type": "string", "enum": ["up", "down"]}}, ("action",)),
@@ -539,7 +542,9 @@ class ToolRegistry:
             return skill_action({"action": name, **arguments})
         schema = TOOL_DEFINITIONS[TOOL_NAMES.index(name)]["function"]["parameters"]
         _validate_argument(arguments, schema)
-        if name == "run_command":
+        if name in DEVICE_NAMES:
+            result = execute_device(name, arguments, context)
+        elif name == "run_command":
             result = _run_command(arguments, context)
         elif name in SEARCH_TOOL_NAMES:
             result = execute_search_tool(name, arguments, context)

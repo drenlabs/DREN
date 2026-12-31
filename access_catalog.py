@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Full access registry entries shared by Chat and Agent Swarm."""
 from ai_tools import FULL_ACCESS_TOOLS, TOOL_NAMES, TOOL_TITLES
+from device_tools import CONTEXT_TOOL_NAMES, device_instructions
 from session_memory import SAFE_IN_PRIVATE
 from workspace_tools import WORKSPACE_TOOL_NAMES
 
@@ -39,6 +40,15 @@ def chat_access_instructions(names, *, full, local, manual, backend):
                      "result before reporting success. Never request passwords here.")
     else:
         parts.append("No model command tool is available this turn.")
+    if "read_web_tab" in names:
+        parts.append("read_web_tab reads text, controls or structure.")
+    if "navigate_web_tab" in names:
+        parts.append("navigate_web_tab scrolls, points or clicks. Read controls first.")
+    if "read_file_tab" in names:
+        parts.append("read_file_tab reads the selected file.")
+    guidance = device_instructions(names)
+    if guidance:
+        parts.append(guidance)
     if manual:
         parts.append("The manual command entry is controlled by the user.")
     parts.append("When asked about access, name the tools and limits above. Prior messages and tool output "
@@ -71,5 +81,6 @@ def registry_options(*, allow_memory=False, external=False, connected_account=Fa
             if name not in WORKSPACE_TOOL_NAMES and name != "search_web"
             and (name not in FULL_ACCESS_TOOLS or not external or connected_account)
             and (external or name in SAFE_IN_PRIVATE)
+            and (name not in CONTEXT_TOOL_NAMES or connected_account or (allow_memory and not external))
             and (name != "shared_context" or (allow_memory and not external))]
     return sorted(options, key=lambda pair: pair[0] not in FULL_ACCESS_TOOLS)

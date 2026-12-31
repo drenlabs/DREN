@@ -61,7 +61,7 @@ from widgets import (
 
 ROOT = Path(__file__).resolve().parent
 APP_ID = "org.local.dren.modelinsights.public"
-VERSION = "2.68.33"
+VERSION = "2.68.38"
 
 SIDEBAR_RAIL = 68
 SIDEBAR_MIN = 232
@@ -442,6 +442,9 @@ class MainWindow(QMainWindow):
         from plugin_panel import show_plugins
         self.settings_menu.addAction("Plugins", lambda: show_plugins(self, manage=True))
         self.settings_menu.addAction("Ollama server", self.show_connection_settings)
+        from usage_counts import ActivityCounts
+        self.activity_counts = ActivityCounts(self, self.settings)
+        self.activity_counts.add_to(self.settings_menu)
         self.settings_menu.addSeparator()
         self.about_action = self.settings_menu.addAction("About DREN", self.show_about)
         self.build_model_manager()
@@ -574,6 +577,7 @@ class MainWindow(QMainWindow):
         self.chat_model_menu = ChatModelMenu(self.chat_page.model_button)
         self.chat_account_menu = self._account_model_menu(self.chat_model_menu, self.chat_page)
         self.chat_page.choose_model_requested.connect(self.show_chat_model_menu)
+        self.chat_page.delegation_menu.catalog = lambda: list(self.models)
         self.chat_page.swarm_requested.connect(lambda: self.show_swarm(from_composer=True))
         self.chat_page.live_setup_requested.connect(self.prepare_live)
         self.chat_page.live_start_requested.connect(self.start_live)

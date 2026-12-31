@@ -3,11 +3,14 @@
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
+from device_access import prepare_device, hosted_result
+from package_tools import package_failed
+from device_tools import DEVICE_NAMES
 from account_chat_commands import account_result, visible_text
-from ai_tools import MAX_RESULT_BYTES, agent_command_context
+from ai_tools import agent_command_context
 from ai_tools_view import ToolRunner
 from chat_diagnostics import ChatDiagnostics
-from codex_account_chat import TAB_TOOLS, account_checks, account_tool_options
+from codex_account_chat import TAB_TOOLS, account_checks, account_result_fits, account_tool_options
 from search_tools import requested_web_query
 from swarm_access import OperatorCommandReview
 from swarm_host_command import OperatorCommandTask, prepare_operator_command
@@ -60,12 +63,16 @@ class SwarmAccountTools(QObject):
     def _current(self):
         page, client = self.page, self.client
         try:
+            version = getattr(page._api_store, "credential_version", None)
             return bool(client and page.engine.busy and page.engine._clients.get(self.role) is client
                         and client.profile == self.profile == page.selected_api_profile
                         and page.engine._account_names and self.names <= page.engine._account_names
                         and page.full_access_action.isChecked() and self.names <= page.full_access_choices
                         and (page.confirmed_model, page._confirmed_source) == page.selected_model
-                        and page._api_store and self.profile in page._api_store.profiles())
+                        and page._api_store and self.profile in page._api_store.profiles()
+                        and (not callable(version) or version(self.profile["id"])
+                             is page._credential_versions.get(page._confirmed_source))
+                        and page._session_access_current())
         except (RuntimeError, OSError, ValueError, KeyError, TypeError):
             return False
 
@@ -134,7 +141,12 @@ class SwarmAccountTools(QObject):
             card.preset.setFocus()
             return
         try:
-            if name == "run_command":
+            if name in DEVICE_NAMES:
+                def current():
+                    return self.token == token and self._current() and self.client.busy and name in self.names
+                context = prepare_device(self.page, name, arguments, self.page.engine._task,
+                                         current, memory=True)
+            elif name == "run_command":
                 context = agent_command_context(self.chat)
             elif name in ("search_web", "search_papers"):
                 context = {"enabled_search_tools": [name]}
@@ -143,7 +155,8 @@ class SwarmAccountTools(QObject):
             if not self.runner.start(name, arguments, context):
                 raise ValueError("The DREN tool runner is busy.")
         except (ValueError, RecursionError, OSError) as error:
-            self._deliver(str(error), failed=True)
+            if self.token == token:
+                self._deliver(str(error), failed=True)
 
     def _result(self, run):
         token = self.token
@@ -165,11 +178,21 @@ class SwarmAccountTools(QObject):
             self.page.engine.tools.review_requested.emit(run)
             # Keep the application snapshot and local paths inside the review UI.
             run = {"result": {"status": "requires_review", "message": "Review the proposal in DREN."}}
+        if self.entry["name"] in DEVICE_NAMES:
+            run = hosted_result(self.page, run)
+            if self.token != token:
+                return
+            if not self._current():
+                self._answer(token, False)
+                return
         self._display_result(run)
 
     def _display_result(self, run):
-        failed = bool(run.get("error")) or (self.entry["name"] in ("run_command", "host_run_command")
-                                            and run["result"].get("status") != "completed")
+        result = run.get("result", {})
+        status = result.get("status")
+        failed = (bool(run.get("error")) or package_failed(self.entry["name"], result)
+                  or status in ("failed", "error", "denied", "cancelled")
+                  or (self.entry["name"] in ("run_command", "host_run_command") and status != "completed"))
         self._deliver(account_result(self.entry["name"], run), failed=failed)
 
     def _submit(self, token, argv, cwd):
@@ -212,7 +235,7 @@ class SwarmAccountTools(QObject):
             return
         client, output = self.client, self.output
         current = self._current()
-        allowed = bool(share and output and len(output) <= MAX_RESULT_BYTES and current)
+        allowed = bool(share and current and account_result_fits(output))
         if not current:
             self.names = frozenset()
         self.entry["status"] = ("failed" if failed else "shared") if allowed else "kept local"
@@ -220,7 +243,7 @@ class SwarmAccountTools(QObject):
         self.page.engine._publish()
         if self.page.engine._clients.get(self.role) is client and client.busy:
             allowed = allowed and self._current()
-            client.answer_account_command(token, output if allowed else "", allowed)
+            client.answer_account_command(token, output if allowed else "", allowed, success=not failed)
 
     def _reset(self):
         self.token = self.entry = None

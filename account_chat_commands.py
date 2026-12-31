@@ -2,6 +2,7 @@
 """Conversation-scoped tools for connected ChatGPT conversations."""
 import json
 import unicodedata
+from time import monotonic
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
@@ -9,11 +10,14 @@ from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from access_confirm import AccountAccessButton, confirm_full_access
+from device_tools import DEVICE_NAMES
+from device_access import prepare_device, hosted_result, device_receipt
 from access_catalog import AUTO_RESEARCH
-from ai_tools import agent_command_context, MAX_RESULT_BYTES, TOOL_TITLES, normalize_tool_runs
+from ai_tools import agent_command_context, TOOL_TITLES, normalize_tool_runs
 from chat_diagnostics import ChatDiagnostics, EXPLICIT_OTHER, requested_diagnostic
 from codex_account_chat import (ACCOUNT_ACCESS_DETAIL, ACCOUNT_CHECKS, TAB_TITLES, TAB_TOOLS,
-                                account_access_options, account_checks, account_tool_options)
+                                account_access_options, account_checks, account_result_fits, account_tool_options,
+                                tool_demo_requested)
 from glass_theme import GlassFrame
 from local_tool_protocol import MACHINE_CHECK
 from popup_widgets import GlassMenu
@@ -61,9 +65,11 @@ class AccountChatCommands(QObject):
         self.fixed.changed.connect(self.changed)
         self.operator_finished.connect(self._operator_result)
         self.profile = self.card = self.task = None
+        self._request_scope = self._request_pending = self._request_turn = None
         self.provider_token = None
         self.tool_name = ""
         self.tool_run = None
+        self._activity = None
         self.page.tool_runner.result.connect(self._tool_result)
         self.question = self.output = ""
         self.button = AccountAccessButton()
@@ -169,8 +175,55 @@ class AccountChatCommands(QObject):
 
     def refresh_grant(self):
         if self.mode == "full" and (not self.granted_profile or self.granted_profile != self._selected_profile()
-                                    or self._grant_scope != self._scope(self.granted_profile)):
+                                    or self._grant_scope != self._scope(self.granted_profile)
+                                    or not getattr(self.page, "_chat_access_current", lambda: True)()):
             self._apply_mode("off")
+
+    def _bind_request(self, profile, token=None):
+        self.profile, self.provider_token = dict(profile), token
+        self._request_scope = self._scope(profile)
+        if token:
+            self._request_pending = self.page.pending
+            self._request_turn = self.page.api_client.account_turn
+
+    def _begin_activity(self, name):
+        # Keep only labels and status here. The sanitized tool receipt is
+        # appended separately, and only when the user allowed it to be shared.
+        row = {"name": name, "status": "running", "seconds": 0.0}
+        self._request_pending.setdefault("account_activity", []).append(row)
+        self._activity = (row, monotonic())
+        self.page.render_transcript()
+
+    def _end_activity(self, status, receipt=None):
+        if self._activity is None:
+            return
+        row, start = self._activity
+        self._activity = None
+        row.update(status=status, seconds=monotonic() - start)
+        if (self.page.pending is self._request_pending
+                and self.page.active_session_id == self._request_scope[0]):
+            if receipt:
+                row["receipt_index"] = len(self._request_pending["tool_runs"])
+                self._request_pending["tool_runs"].append(receipt)
+            self.page.render_transcript()
+
+    def _request_current(self):
+        """A modal review or worker can outlive the turn, session or connection."""
+        self.refresh_grant()
+        page, turn, pending = self.page, self._request_turn, self._request_pending
+        if (not self.profile or self.mode == "off" or page.external_busy
+                or self.profile != self._selected_profile() or self._request_scope != self._scope(self.profile)):
+            return False
+        if not self.provider_token:
+            return True
+        if (not pending or page.pending is not pending or page.client is not page.api_client
+                or not page.api_client.busy or not turn or page.api_client.account_turn is not turn
+                or not turn.active or turn.cancelling):
+            return False
+        if self.tool_name:
+            return (self.mode == "full" and self.tool_name in self.allowed_tools
+                    and self.tool_name in pending.get("account_tool_names", ()))
+        return self.checks_enabled and pending.get("account_command_access", False)
 
     def park_access(self):
         self.refresh_grant()
@@ -194,6 +247,8 @@ class AccountChatCommands(QObject):
         if self.mode != "full":
             return frozenset()
         names = self.allowed_tools.intersection(dict(account_tool_options()))
+        if tool_demo_requested(prompt):
+            return names.intersection({"calculate"}) if not documents else frozenset()
         if documents:
             return names.intersection({"search_documents"})
         names = names.difference({"search_documents"})
@@ -213,8 +268,9 @@ class AccountChatCommands(QObject):
                     pending.get("question_prompt", pending["prompt"])))):
             page.api_client.answer_account_command(token, "", False)
             return
-        self.profile, self.provider_token = dict(self.granted_profile), token
+        self._bind_request(self.granted_profile, token)
         self.tool_name = name
+        self._begin_activity(name)
         if name in TAB_TOOLS:
             self._review_tab(token, name, arguments)
             return
@@ -222,7 +278,11 @@ class AccountChatCommands(QObject):
         # Use Chat's existing runner so proposals enter the same lab review UI.
         # A search needs only its opt-in and query, never selected local data.
         try:
-            if name == "run_command":
+            if name in DEVICE_NAMES:
+                def current():
+                    return self.provider_token == token and self._request_current()
+                context = prepare_device(page, name, arguments, pending["prompt"], current, memory=True)
+            elif name == "run_command":
                 context = agent_command_context(page)
             elif name in ("search_web", "search_papers"):
                 context = {"enabled_search_tools": [name]}
@@ -231,7 +291,8 @@ class AccountChatCommands(QObject):
             if not page.tool_runner.start(name, arguments, context):
                 raise ValueError("The tool runner is busy.")
         except (ValueError, RecursionError, OSError) as error:
-            self._finish_local(str(error), "Tool unavailable")
+            if self.provider_token == token:
+                self._finish_local(str(error), "Tool unavailable")
             return
         page.status.setText("Running " + self.question + "…")
         self.changed.emit()
@@ -240,16 +301,11 @@ class AccountChatCommands(QObject):
         from workspace_links import review_tab_request
 
         page = self.page
-        pending, turn, session = page.pending, page.api_client.account_turn, page.active_session_id
+        pending = page.pending
         self.question = TAB_TITLES[name]
 
         def current():
-            return (token == self.provider_token and self.mode == "full" and name in self.allowed_tools
-                    and self.profile == self.granted_profile == self._selected_profile()
-                    and page.pending is pending and name in pending.get("account_tool_names", ())
-                    and page.active_session_id == session and not page.external_busy
-                    and page.client is page.api_client and page.api_client.busy
-                    and turn is not None and page.api_client.account_turn is turn and turn.active and not turn.cancelling)
+            return token == self.provider_token and self._request_current()
 
         def done(opened):
             if self.provider_token != token:
@@ -262,6 +318,7 @@ class AccountChatCommands(QObject):
                 self.tool_run = {"name": name, "arguments": {}, "result": {"status": "opened"}, "seconds": 0}
                 self._deliver("Opened a local tab.")
             else:
+                self._end_activity("withheld")
                 self.close()
                 page.api_client.answer_account_command(token, "", False)
 
@@ -278,7 +335,9 @@ class AccountChatCommands(QObject):
     def _tool_result(self, run):
         if not self.tool_name or run["name"] != self.tool_name or not self.provider_token:
             return
-        if not run.get("error") and run["result"].get("status") == "requires_live_weights":
+        if not self._request_current():
+            self._finish_local("Tool access changed.", "Cancelled")
+        elif not run.get("error") and run["result"].get("status") == "requires_live_weights":
             token = self.provider_token
             self.page.route_weight_tool(run, lambda result: self._preview_tool(result)
                                         if token == self.provider_token else None)
@@ -286,17 +345,26 @@ class AccountChatCommands(QObject):
             self._preview_tool(run)
 
     def _preview_tool(self, run):
-        self.refresh_grant()
-        if (not self.page.pending or self.profile != self._selected_profile() or self.mode != "full"
-                or self.tool_name not in self.allowed_tools or self.page.external_busy):
+        if not self._request_current():
             self._finish_local("The selected ChatGPT connection changed.", "Cancelled")
             return
         try:
-            self.tool_run = normalize_tool_runs([*self.page.pending["tool_runs"], run])[-1]
+            if self.tool_name in DEVICE_NAMES:
+                token = self.provider_token
+                run = hosted_result(self.page, run)
+                if self.provider_token != token:
+                    return
+                if not self._request_current():
+                    self._finish_local("Tool access changed.", "Cancelled")
+                    return
+                receipt = device_receipt(run)
+            else:
+                receipt = run
+            self.tool_run = normalize_tool_runs([*self.page.pending["tool_runs"], receipt])[-1]
         except ValueError as error:
             self._finish_local(str(error), "Tool unavailable")
             return
-        self.page.tools_panel.record_run(run)
+        self.page.tools_panel.record_run(receipt)
         self._deliver(account_result(self.tool_name, run))
 
     def _begin(self):
@@ -307,7 +375,7 @@ class AccountChatCommands(QObject):
         if not profile:
             self.page.status.setText("Select your connected ChatGPT account to run a command.")
             return False
-        self.profile = dict(profile)
+        self._bind_request(profile)
         return True
 
     def model_request(self, token, diagnostic):
@@ -321,11 +389,12 @@ class AccountChatCommands(QObject):
                 or not page.pending or not page.pending.get("account_command_access")):
             page.api_client.answer_account_command(token, "", False)
             return
-        self.profile, self.provider_token = dict(profile), token
+        self._bind_request(profile, token)
+        self._begin_activity("dren_device_info")
         self.question = command.label
         try:
             self.fixed.request(diagnostic, self.question, "ChatGPT", "", page.harness.workspace_path, run_locally=self.unattended_checks,
-                               preview_output=not self.unattended_checks, scope_current=lambda: self.profile == self._selected_profile())
+                               preview_output=not self.unattended_checks, scope_current=self._request_current)
         except ValueError as exc:
             self._finish_local(str(exc), "Command failed")
         if self.fixed.review is not None:
@@ -366,7 +435,7 @@ class AccountChatCommands(QObject):
             try:
                 self.fixed.request(diagnostic, prompt, "ChatGPT", "", self.page.harness.workspace_path,
                                    run_locally=self.unattended_checks, preview_output=not self.unattended_checks,
-                                   scope_current=lambda: self.profile == self._selected_profile())
+                                   scope_current=self._request_current)
             except ValueError as exc:
                 self._finish_local(str(exc), "Command failed")
             else:
@@ -395,7 +464,7 @@ class AccountChatCommands(QObject):
     def _submit_operator(self, token, argv, cwd):
         if not self.card or self.card.token != token or self.task:
             return
-        if self.profile != self._selected_profile():
+        if not self._request_current():
             self._finish_local("The selected ChatGPT connection changed.", "Cancelled")
             return
         try:
@@ -442,12 +511,12 @@ class AccountChatCommands(QObject):
 
     def _deliver(self, result, *, permission=None):
         result = visible_text(result)
-        if self.tool_name and len(result) > MAX_RESULT_BYTES:
+        if self.provider_token and not account_result_fits(result, registry_call=bool(self.tool_name)):
             self._finish_local("The result is too large to share. Ask for a smaller sample.", "Local tool")
             return
         self.output = result
         self.question = visible_text(self.question)
-        if not self.profile or self.profile != self._selected_profile():
+        if not self._request_current():
             self._finish_local("The selected ChatGPT connection changed.", "Cancelled")
             return
         if self.mode == "full":
@@ -497,32 +566,45 @@ class AccountChatCommands(QObject):
         return f"Explain this local command result.\n\n{self.question}\n\n{self.output}"
 
     def _share(self):
-        if (not self.profile or self.profile != self._selected_profile() or self.page.external_busy
-                or (self.tool_name and self.tool_name not in self.allowed_tools)):
-            self._finish_local(self.output, "Local tool" if self.tool_name else "Local command")
+        if not self._request_current():
+            self._finish_local("The selected ChatGPT connection changed.", "Cancelled")
             return
         message = self._message()
         token = self.provider_token
-        tool_run = self.tool_run
-        self.close()
         if token:
-            if self.page.pending and tool_run:
-                self.page.pending["tool_runs"].append(tool_run)
-                self.page.render_transcript()
-            elif self.page.pending and self.fixed.last_run:
+            receipt = self.tool_run
+            if not receipt and self.fixed.last_run:
                 run = self.fixed.last_run
                 # Keep the command receipt consistent with the returned text.
-                self.page.pending["tool_runs"].append({**run, "result": {**run["result"], "output": message}})
-                self.page.render_transcript()
-            self.page.api_client.answer_account_command(token, message, True)
+                receipt = {**run, "result": {**run["result"], "output": message}}
+            state = ((receipt or {}).get("result") or {}).get("status")
+            if (receipt or {}).get("error") or state in ("failed", "error", "denied", "cancelled"):
+                status = "failed"
+            elif state in ("requires_review", "requires_permission", "requires_live_weights"):
+                status = "requires_review"
+            else:
+                status = "completed"
+            self._end_activity(status, receipt)
+        self.close()
+        if token:
+            # A review-only proposal is a valid result. Its payload still
+            # explicitly says that execution is awaiting review.
+            self.page.api_client.answer_account_command(token, message, True, success=status != "failed")
         else:
             self.page.start(message, command_receipt=True)
 
     def _finish_local(self, result, label_text):
         question = self.question or "Run a local command"
         token = self.provider_token
-        self.close()
+        scope, pending = self._request_scope, self._request_pending
         if token:
+            self._end_activity({"Cancelled": "cancelled", "Command failed": "failed"}.get(label_text, "withheld"))
+        self.close()
+        if (scope and scope[0] != self.page.active_session_id) or (token and self.page.pending is not pending):
+            # Retire the old RPC without inserting a local receipt into another conversation.
+            if token:
+                self.page.api_client.answer_account_command(token, "", False)
+        elif token:
             self.page.turns.append({"user": question, "assistant": result, "label": label_text, "history": False})
             self.page.render_transcript()
             self.page.api_client.answer_account_command(token, "", False)
@@ -538,6 +620,7 @@ class AccountChatCommands(QObject):
             self._finish_local("You stopped this command.", "Cancelled")
 
     def close(self):
+        self._end_activity("cancelled")
         self.fixed.close()
         if self.tool_name and self.tool_name not in TAB_TOOLS:
             self.page.tool_runner.cancel()
@@ -550,5 +633,6 @@ class AccountChatCommands(QObject):
             self.card.hide()
             self.card.deleteLater()
         self.card = self.profile = self.provider_token = None
+        self._request_scope = self._request_pending = self._request_turn = None
         self.question = self.output = ""
         self.changed.emit()

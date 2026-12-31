@@ -152,6 +152,7 @@ class _Portal:
         self.subscriptions = []
         self.context = None
         self._input_cancel = self.Gio.Cancellable()
+        self.pending_inputs = 0
 
     def open(self):
         Gio = self.Gio
@@ -377,10 +378,12 @@ class _Portal:
             self.context.push_thread_default()
             try:
                 self.bus.call(*request, 2000, self._input_cancel, self._input_finished, event)
+                self.pending_inputs += 1
             finally:
                 self.context.pop_thread_default()
 
     def _input_finished(self, bus, result, event):
+        self.pending_inputs -= 1
         try:
             bus.call_finish(result)
         except self.GLib.Error:
@@ -517,6 +520,11 @@ class _MacGuide:
         self.last_frame = self.sink = self.session = self.capture = self.screen = None
 
 
+def _near_cursor(a, b):
+    """Allow a few logical pixels of rounding on scaled screens."""
+    return abs(a[0] - b[0]) <= 4 and abs(a[1] - b[1]) <= 4
+
+
 class DesktopSurface(QObject):
     frame = Signal(QImage)
     failed = Signal(str)
@@ -528,6 +536,7 @@ class DesktopSurface(QObject):
         super().__init__(parent)
         self.guide_only = mac_guide()
         self._portal = None
+        self._output = None
         self._ready = False
         self.frame_number = 0
         self._busy = False
@@ -551,15 +560,41 @@ class DesktopSurface(QObject):
             self._fail(exc)
 
     @property
+    def input_pending(self):
+        # Guide-only and synchronous transports have no async input replies.
+        return bool(getattr(self._portal, "pending_inputs", 0))
+
+    @property
     def display_geometry(self):
-        """Logical compositor coordinates when the portal supplies both properties."""
+        """Locate the selected output in the same logical coordinates as the Live bar."""
         portal = self._portal
-        if portal and portal.position is not None and portal.size:
+        if not portal or not portal.size:
+            return None
+        if portal.position is not None:
             return QRect(*portal.position, *portal.size)
-        return None
+        # Position is optional. Never guess among displays of the same size.
+        bounds = (screen.geometry() for screen in QGuiApplication.screens())
+        matches = [rect for rect in bounds if (rect.width(), rect.height()) == tuple(portal.size)]
+        return matches[0] if len(matches) == 1 else None
+
+    def _check_output(self):
+        # Portal coordinates describe the start of sharing. A replacement
+        # screen may occupy the exact same rectangle after a hotplug.
+        if self._output is not None:
+            screen, bounds = self._output
+            if screen not in QGuiApplication.screens() or screen.geometry() != bounds:
+                raise ValueError("The display changed. Choose a display again.")
+        elif not self._ready and not self.guide_only:
+            bounds = self.display_geometry
+            if bounds is not None:
+                matches = [screen for screen in QGuiApplication.screens() if screen.geometry() == bounds]
+                if len(matches) == 1:
+                    self._output = (matches[0], bounds)
 
     def set_busy(self, busy):
         """Observe a running instruction more frequently than an idle session."""
+        if not busy:
+            self._expected = None
         if self._busy == bool(busy):
             return
         self._busy = bool(busy)
@@ -585,13 +620,17 @@ class DesktopSurface(QObject):
             return
         # Compare against the last stationary point so slow moves also count.
         # A requested absolute click may land a few pixels away on scaled screens.
-        if self._expected and monotonic() < self._burst_until:
-            if abs(pos[0] - self._expected[0]) <= 4 and abs(pos[1] - self._expected[1]) <= 4:
+        if self._expected:
+            target, deadline = self._expected
+            if monotonic() >= deadline:
+                self._expected = None
+            elif _near_cursor(pos, target):
                 self._origin, self._expected = pos, None
                 return
         if self._origin is None:
             self._origin = pos
-        elif abs(pos[0] - self._origin[0]) > 4 or abs(pos[1] - self._origin[1]) > 4:
+        elif not _near_cursor(pos, self._origin):
+            self._expected = None
             self._interrupted = True
             self.takeover.emit()
 
@@ -601,6 +640,10 @@ class DesktopSurface(QObject):
             return
         try:
             image = portal.read()
+            if self._portal is not portal:
+                return
+            if self._ready or image is not None:
+                self._check_output()
         except Exception as exc:
             self._fail(exc)
             return
@@ -624,6 +667,7 @@ class DesktopSurface(QObject):
 
     def _release(self):
         self._timer.stop()
+        self._output = None
         self._ready = False
         self._burst_until = 0.
         self._expected = self._origin = None
@@ -642,6 +686,7 @@ class DesktopSurface(QObject):
         portal = self._portal
         if not self._ready or not portal or not portal.control or not portal.devices & device:
             raise ValueError("The desktop session has no permission for this input.")
+        self._check_output()
         self._burst_until = monotonic() + .6
         self._adjust_interval()
         return portal
@@ -652,10 +697,24 @@ class DesktopSurface(QObject):
             raise ValueError("Choose a point inside the shared monitor.")
         if not portal.size or min(portal.size) < 1:
             raise ValueError("The desktop did not provide a logical monitor size for clicks.")
+        if self.display_geometry is None:
+            raise ValueError("DREN cannot locate the shared monitor. Choose a display with a distinct size.")
         width, height = portal.size
         pos = x * (width - 1), y * (height - 1)
+        before = portal.cursor
         portal.notify("PointerMotionAbsolute", "udd", portal.stream, *pos)
-        self._expected = pos
+        # The portal move is synchronous, but PipeWire can publish fresh
+        # pointer metadata on its own thread while we wait for the reply.
+        if self._portal is not portal or not self._ready:
+            raise ValueError("The click was interrupted.")
+        self._check_output()
+        current = portal.cursor
+        if (current is not None and before is not None and not _near_cursor(current, before)
+                and not _near_cursor(current, pos)):
+            raise ValueError("The pointer moved. No click was sent.")
+        # Allow cursor metadata to arrive during the observation window. Later
+        # keyboard or scroll bursts must never extend this click's exemption.
+        self._expected = (pos, monotonic() + 3.)
         portal.notify("PointerButton", "iu", 0x110, 1)
         portal.notify("PointerButton", "iu", 0x110, 0)
 
@@ -682,3 +741,5 @@ class DesktopSurface(QObject):
         for symbol in symbols:
             portal.notify("KeyboardKeysym", "iu", symbol, 1)
             portal.notify("KeyboardKeysym", "iu", symbol, 0)
+            if self._portal is not portal or not self._ready:
+                raise ValueError("Keyboard input was interrupted. Check the text before trying again.")

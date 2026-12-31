@@ -13,11 +13,10 @@ def _settings(options):
     return result
 
 
-def _preferences(settings, effort, style, native, applied):
+def _preferences(settings, style, native, applied):
     preferences = {k: v for k, v in settings.items() if k.endswith(("_effort", "_service_tier"))}
     preferences.update(
         answer_detail=style,
-        agent_effort=effort,
         detail_method="native"
         if native
         else "instruction"
@@ -49,7 +48,6 @@ def chat_context(page, messages, options):
     account = provider == "chatgpt"
     full = pending.get("account_access_mode") == "full" if account else not api and page.harness.full_access
     ws = page.harness.context().get("workspace_path") if is_private and names else None
-    effort = pending.get("agent_effort", "standard")
     style = pending.get("response_verbosity", "automatic")
     request_text = "\n".join(filter(None, (pending.get("question_prompt"), pending.get("prompt"))))
     actual, native = configured_route(
@@ -64,13 +62,17 @@ def chat_context(page, messages, options):
         mode=mode,
         role="assistant",
         tools=names,
-        effort=effort,
         full=full,
         workspace=ws,
         state="after tool" if has_results else "answer",
         research=research,
         local=is_private,
     )
+    if research:
+        env["access"] = "answer only"
+    elif pending.get("research_sources") and not has_results and not pending.get("question_prompt"):
+        env["research_sources"] = pending["research_sources"]
+        env["web"] = "optional research request"
     if pending.get("selected_excerpt"):
         env.update(focus="selected passage", access="answer only", mode="chat")
     if pending.get("question_prompt"):
@@ -85,7 +87,16 @@ def chat_context(page, messages, options):
         # The repeatable microbenchmark measures the original bare prompt.
         messages, parts = list(messages), []
     else:
+        workers = pending.get("_workers")
+        offer = workers.offer() if workers else ""
+        if offer:
+            env["subagents"] = workers.tree.remaining
+        if pending.get("delegations"):
+            env.update(access="answer only", tools=[], state="after tool")
         messages, parts = compose(messages, env, actual, native)
+        if offer:
+            parts.append(("Subagents", offer))
+            messages[0]["content"] += "\n\n" + offer
         if custom:
             parts = [("Custom profile" if k == "Role / profile" else k, t) for k, t in parts]
         fit_history(
@@ -110,6 +121,7 @@ def chat_context(page, messages, options):
         or names
         or custom
         or pending.get("receipt_only")
+        or pending.get("delegations")
     )
     trace = recorder.start(
         provider=provider,
@@ -124,7 +136,7 @@ def chat_context(page, messages, options):
         history=pending.get("history_stats"),
         group=pending.get("_trace_group"),
         private=private,
-        preferences=_preferences(settings, effort, style, native, actual),
+        preferences=_preferences(settings, style, native, actual),
         memories=memories,
     )
     if trace:
@@ -153,7 +165,7 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
     if engine._browser_enabled and engine._browser_action_available(role):
         names.add("browser_actions")
     provider = (engine._api_profile or {}).get("provider") or ("local" if engine._local_path else "ollama")
-    effort, style = engine._agent_effort, engine._response_verbosity
+    style = engine._response_verbosity
     actual, native = configured_route(
         provider, engine._model, style, engine._task, role not in ("editor", "lead")
     )
@@ -163,7 +175,6 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
         mode="swarm",
         role=role,
         tools=names,
-        effort=effort,
         full=engine._full_access or account_options.get("account_access_mode") == "full",
         state="iteration " + str(max(1, step.get("turns", 1)))
         if engine._goal
@@ -175,6 +186,11 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
         isolation=isolated,
         pattern=engine._pattern,
     )
+    if not isolated and hasattr(engine, "research_sources"):
+        choices = engine.research_sources(role)
+        if choices:
+            env["research_sources"] = choices
+            env["web"] = "optional research action"
     if getattr(engine, "_selected_excerpt", "") and not isolated:
         env.update(focus="selected passage", access="answer only")
     history = engine._history_stats.get(role) or {}
@@ -217,7 +233,7 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
                 or engine._goal
                 and engine._goal.private_sources
             ),
-            preferences=_preferences(profile, effort, style, native, actual),
+            preferences=_preferences(profile, style, native, actual),
             group=engine._trace_group,
             history=engine._history_stats.get(role),
         )

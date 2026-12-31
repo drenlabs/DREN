@@ -64,6 +64,7 @@ def normalize_tool_calls(calls):
     if not isinstance(calls, list) or len(calls) > MAX_TOOL_CALLS:
         raise ValueError("Ollama tool_calls must be a list containing at most 16 calls.")
     normalized = []
+    seen_ids = set()
     for call in calls:
         if not isinstance(call, dict) or call.get("type", "function") != "function":
             raise ValueError("Invalid Ollama function tool call.")
@@ -78,6 +79,11 @@ def normalize_tool_calls(calls):
         if "id" in call:
             if not isinstance(call["id"], str) or not 1 <= len(call["id"]) <= 128:
                 raise ValueError("Invalid Ollama tool call id.")
+            # A call may be replayed in a later stream chunk. The entire
+            # accumulated response is validated before the first dispatch.
+            if call["id"] in seen_ids:
+                raise ValueError("Ollama repeated a tool call ID. No calls in this batch ran.")
+            seen_ids.add(call["id"])
             outgoing["id"] = call["id"]
         for original, destination in ((call, outgoing), (function, outgoing["function"])):
             if "index" in original:

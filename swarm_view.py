@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
 )
 
 from access_confirm import confirm_full_access, access_warning
+from device_tools import CONTEXT_TOOL_NAMES, named_device_request
+from device_access import prepare_device
 from access_catalog import AUTO_RESEARCH, local_options, registry_options
 from ai_tools import TOOL_TITLES, WEB_TAB_TOOLS
-from workspace_links import selected_reader, refers_to_tab, direct_preview_read, preview_question
+from workspace_links import preview_mismatch, selected_reader, refers_to_tab, direct_preview_read, preview_question
 from backend import OllamaClient, loopback_endpoint
 from chat_controls import ChatModelMenu, chat_model_title
 from glass_theme import GlassFrame, GlassHeader, scaled_px, surface_colors, theme
@@ -47,7 +49,7 @@ from swarm_chat_widgets import GoalComposer, GoalTranscript, SwarmIconButton, sw
 from swarm_access import CommandReview, OperatorCommandReview
 from swarm_commands import display_argv
 from swarm_engine import (
-    MAX_TASK_BYTES, ROLE_INSTRUCTIONS, WORKFLOWS, SwarmCoordinator, is_terminal_method, requests_local_command,
+    MAX_TASK_BYTES, ROLE_INSTRUCTIONS, WORKFLOWS, ResearchOffer, SwarmCoordinator, is_terminal_method, requests_local_command,
     requires_fresh_preset_retry,
 )
 from swarm_images import ImageDraft, ImageReview, choose_images
@@ -578,6 +580,8 @@ class SwarmChatPage(QWidget):
         self.plugins_action = self.attach_menu.addAction("Plugins", lambda: show_plugins(self, swarm=True))
         self.browser_dock.file_selection_requested.connect(self._quote_selection)
         self.engine.tools.tab_handler = self._propose_tab
+        self.engine.tools.access_current = self._run_access_current
+        self.engine.tools.device_handler = self._prepare_device
         if not self._shared_dock:
             self.browser_dock.browser_authorized = self._browser_authorized
         self.skill_action = self.attach_menu.addAction("Add skill…", self._import_skill)
@@ -868,8 +872,8 @@ class SwarmChatPage(QWidget):
             defaults = {"checks", "operator", "run_command", "open_file", "open_url"}
         else:
             detail = ("All agents can use the selected tools. Enabled commands can "
-                      "read and change files as your user without asking again. Automatic research "
-                      "sends your question to Mwmbl and, at Max, Crossref.")
+                      "read and change files as your user without asking again. For public research "
+                      "the model can request a website, Mwmbl search or studies from Crossref.")
             defaults = {"host_run_command", "operator", "run_command", "search_web", "browser", "open_file"}
 
         defaults.update(("read_file_tab", AUTO_RESEARCH))
@@ -1202,19 +1206,31 @@ class SwarmChatPage(QWidget):
         if not account and not engine._full_access:
             return None
         if (not engine.busy or request.get("id") != (engine._review or {}).get("id")
-                or not engine._browser_available or not self.full_access_action.isChecked()
+                or not engine._browser_available or not self.full_access_action.isChecked() or not self._saved_access_current()
                 or (self.confirmed_model, self._confirmed_source) != self.selected_model
                 or not self.runs or not self._matches_run_model(self.runs[0])):
             return False
         if account:
-            required = {"open_url"}
-            if request["action"] != "open_url":
-                required.add("read_web_tab")
+            required = {"open_url"} if request["action"] == "open_url" else {"read_web_tab"}
             if request["action"] in ("point_tab", "click_tab", "scroll_tab"):
                 required.add("navigate_web_tab")
             return bool(required <= engine._account_names and required <= self.full_access_choices
                         and self._connected_account() and self.selected_api_profile == engine._api_profile)
         return bool("browser" in self.full_access_choices and self._private_model())
+
+    def _prepare_device(self, name, arguments, entry):
+        engine = self.engine
+        destination = self._destination()
+
+        def current():
+            return (engine.busy and engine.tools.pending is entry and engine._full_access
+                    and name in engine.tools.names and self._private_model()
+                    and (self.confirmed_model, self._confirmed_source) == self.selected_model
+                    and self.runs and self._matches_run_model(self.runs[0])
+                    and self.full_access_action.isChecked() and name in self.full_access_choices
+                    and destination == self._destination() and self._saved_access_current()
+                    and (name not in CONTEXT_TOOL_NAMES or self.memory_available()))
+        return prepare_device(self, name, arguments, engine._task, current, memory=self.memory_available()), current
 
     def _propose_tab(self, name, arguments, pending, done):
         from workspace_links import review_tab_request
@@ -1226,7 +1242,7 @@ class SwarmChatPage(QWidget):
                     and (self.confirmed_model, self._confirmed_source) == self.selected_model
                     and self.runs and self._matches_run_model(self.runs[0])
                     and self.full_access_action.isChecked() and choice in self.full_access_choices
-                    and destination == self._destination())
+                    and destination == self._destination() and self._saved_access_current())
         if not current():
             raise ValueError("The selected model or tab permission changed.")
         return review_tab_request(self.browser_dock, name, arguments, current, done, automatic=True,
@@ -1749,7 +1765,7 @@ class SwarmChatPage(QWidget):
             else:
                 self.model_controls.set_route(route[0], self._api_store,
                                               reasoning_required=active and not api and thinking_mode == "required")
-        self.model_controls.enable_agent_effort(active)
+        self.model_controls.enable_answer_detail(active)
         if (busy or self.show_settings.isChecked()) != self.sample_clock.isActive():
             if busy or self.show_settings.isChecked():
                 self.sample_clock.start()
@@ -1800,7 +1816,8 @@ class SwarmChatPage(QWidget):
         self.hint.setVisible(bool(hint))
         record = self._selected()
         restart = bool(record and record["pattern"] == "adaptive")
-        if record and not restart and requires_fresh_preset_retry(record["task"], record.get("command_history")):
+        if record and not restart and (record.get("web_search") or
+                                       requires_fresh_preset_retry(record["task"], record.get("command_history"))):
             self.retry.setText("Restart run")
             self.retry.setToolTip("Start every role again using the permissions selected in the composer.")
         else:
@@ -1917,7 +1934,7 @@ class SwarmChatPage(QWidget):
         if self.selected_api_profile:
             if self.full_access_action.isChecked() and self._connected_account():
                 options.update(account_tool_names=self.full_access_choices - {AUTO_RESEARCH}, reviewed_commands=False)
-                options["browser_available"] = self.browser_dock.available and "open_url" in self.full_access_choices
+                options["browser_available"] = self.browser_dock.available and bool({"open_url", "read_web_tab"} & self.full_access_choices)
             return options
         options.update(full_access=self.full_access_action.isChecked(),
                        allow_hardware_checks=self.hardware_checks_action.isChecked())
@@ -1944,13 +1961,19 @@ class SwarmChatPage(QWidget):
         """Keep file and markup requests on the tool channel, away from the text-only web shortcut."""
         from swarm_browser_protocol import INTERACTION, READ_REQUEST, browser_task, user_urls
         options = self._access_options()
+        focused = named_device_request(task)
+        registry = "account_tool_names" if self.selected_api_profile else "registry_tools"
+        if "search_papers" in options.get(registry, ()):
+            options[registry] = frozenset(options[registry]).difference({"search_papers"})
+        if focused and focused in options.get(registry, ()):
+            options.update(browser_available=False, **{registry: frozenset({focused})})
+            return options
         visible = selected_reader(self.browser_dock)
         about_tab = visible and preview_question(task) and not (
             user_urls(task) or requested_web_query(task))
         if not browser_task(task) and not about_tab:
             return options
         file_selected = self.browser_dock.tabs.currentWidget() is not None and not self.browser_dock.active_browser()
-        registry = "account_tool_names" if self.selected_api_profile else "registry_tools"
         granted = options.get(registry, ())
         if about_tab and visible in granted and not INTERACTION.search(task):
             reader = visible
@@ -2172,33 +2195,62 @@ class SwarmChatPage(QWidget):
         return bool(model and loopback_endpoint(self.endpoint) and not model.casefold().endswith((":cloud", "-cloud"))
                     and (self.private_model_check(model) if self.private_model_check else not self.model_notice))
 
-    def _review_research(self, text, level):
-        from agent_effort import query_for_turn, research_permission
+    def _research_offer(self, text):
+        """Offer the model an action, never a pre-approved or pre-executed search."""
+        from agent_effort import approve_model_research, model_sources
+        from swarm_browser_protocol import browser_task
+        if (self.security_findings or self.image_draft.images
+                or requested_web_query(text) and (not self.selected_api_profile or self.full_access_action.isChecked())
+                or selected_reader(self.browser_dock) and (refers_to_tab(text) or direct_preview_read(text))):
+            return None
         account = self._connected_account()
         grants = self.full_access_choices if self.full_access_action.isChecked() else None
         if grants is not None and not (account or self._private_model()):
             raise ValueError("The connection changed. Select the model again.")
-        permission = research_permission(level, grants, separate_papers=account)
-        def scope():
-            return (self._destination(), self._credential_versions.get(self._confirmed_source),
-                    self.full_access_action.isChecked(), self.full_access_choices,
-                    self.pattern.currentData(), self.goal.toPlainText(), self.model_controls.agent_effort())
-        before = scope()
-        query = query_for_turn(self, text, level, self.confirmed_model, permission)
-        if query and (scope() != before or self.engine.busy or self.security_findings or self.image_draft.images):
-            raise ValueError("The goal or connection changed. Review the search again.")
-        return query
+        sources = model_sources(text, grants, separate_papers=account)
+        if not sources or (browser_task(text) and "site" not in sources):
+            return None
+        scope = self._quote_scope()
+        model, source_id = self.selected_model
+        pattern = self.pattern.currentData()
 
-    def _session_access_current(self):
+        def current():
+            try:
+                return (self.engine.busy and self.engine._task == text and self._quote_scope() == scope
+                        and self.selected_model == (model, source_id) == (self.confirmed_model, self._confirmed_source)
+                        and self.pattern.currentData() == pattern and self._saved_access_current()
+                        and not self.security_findings and not self.image_draft.images
+                        and self.full_access_action.isChecked() == (grants is not None)
+                        and (grants is None or self.full_access_choices == grants and
+                             (self._connected_account() if account else self._private_model())))
+            except (ValueError, KeyError, OSError, RuntimeError):
+                return False
+
+        def approve(source, query):
+            return approve_model_research(self, text, source, query, model, grants, separate_papers=account)
+
+        return ResearchOffer(text, sources, current, approve)
+
+    def _run_access_current(self):
+        if not self.engine._full_access and self.engine._account_names is None:
+            return True  # Per-action reviews have independent approval tokens.
+        return (self.full_access_action.isChecked() and self._saved_access_current()
+                and (self.confirmed_model, self._confirmed_source) == self.selected_model)
+
+    def _saved_access_current(self):
         # A separate window can revoke this grant without changing the text.
         binding = self._session.resume.get("binding")
         if self.full_access_action.isChecked() and binding:
             from session_identity import swarm_binding
-            if not self._session.current_resume() or binding != swarm_binding(self):
-                self._reset_full_access()
-                self._image_error("This team's model or permissions changed. Review access before sending.")
-                return False
+            return self._session.current_resume() and binding == swarm_binding(self)
         return True
+
+    def _session_access_current(self):
+        if self._saved_access_current():
+            return True
+        self._reset_full_access()
+        self._image_error("This team's model or permissions changed. Review access before sending.")
+        return False
 
     def _start(self):
         if not self.run.isEnabled() or not self._session_access_current():
@@ -2212,6 +2264,10 @@ class SwarmChatPage(QWidget):
             self._image_error("Remove the quote to open a tab.")
             return
         if not excerpt and not self._reply_token and not self.image_draft.images and not self.security_findings:
+            mismatch = preview_mismatch(self.goal.toPlainText().strip(), selected_reader(self.browser_dock))
+            if mismatch:
+                self._image_error(mismatch)
+                return
             from tab_requests import requested_file_tab
             try:
                 path = requested_file_tab(self.goal.toPlainText().strip())
@@ -2251,25 +2307,25 @@ class SwarmChatPage(QWidget):
         message = self.goal.toPlainText().strip() or "Describe the attached images."
         self.notice.clear()
         try:
+            focused = named_device_request(message)
+            if (focused and not (excerpt or self.security_findings or self.image_draft.images)
+                    and (self._private_model() or self._connected_account())):
+                if focused in CONTEXT_TOOL_NAMES and self._private_model() and not self.memory_available():
+                    self.notice.setText("Turn on local notes in Chat → Memory first.")
+                    return
+                if not self.full_access_action.isChecked() or focused not in self.full_access_choices:
+                    self.notice.setText(f"Enable {TOOL_TITLES[focused]} in Full access.")
+                    self._configure_full_access()
+                    return
             if not excerpt and not self._command_access_allows(message):
                 return
             task, continuation = (message, {}) if excerpt else self._goal_for_send(message)
-            level = self.model_controls.agent_effort()
-            query = None
-            if not excerpt and level in ("high", "max") and not (self.security_findings or self.image_draft.images or continuation):
-                from agent_effort import eligible
-                from swarm_browser_protocol import browser_task
-                current_tab = selected_reader(self.browser_dock) and (refers_to_tab(message) or direct_preview_read(message))
-                if eligible(message) and (requested_web_query(message) or not (current_tab or browser_task(message))):
-                    query = self._review_research(message, level)
-                    if not query:
-                        return
             options = self._task_access(task)
-            options.update(agent_effort=level, response_verbosity=self.model_controls.response_verbosity())
+            options.update(response_verbosity=self.model_controls.response_verbosity())
             if excerpt:
                 options["selected_excerpt"] = excerpt
-            if query:
-                options.update(research_query=query, research_level=level)
+            elif not continuation:
+                options["research_offer"] = self._research_offer(message)
             if pattern == "adaptive":
                 options.update(self._goal_options())
             options["standalone_goal"] = self.previous_work.currentData() == "off"
@@ -2318,14 +2374,9 @@ class SwarmChatPage(QWidget):
                     options["conversation"] = self._session.conversation(repeat=True)
                 if self.selected_api_profile:
                     options["api_key"] = self._api_store.api_key(self.selected_api_profile["id"])
-                if source.get("web_search"):
-                    options["web_search_message"] = source.get("user_message", source["task"])
-                    level = source["web_search"].get("level")
-                    if level:
-                        query = self._review_research(source["task"], level)
-                        if not query:
-                            return
-                        options["research_query"] = query
+                options["web_search_message"] = source.get("user_message", source["task"])
+                if not source.get("selected_excerpt") and "user_message" not in source:
+                    options["research_offer"] = self._research_offer(source["task"])
                 mode = self._thinking_mode(*self.selected_model)
                 started = self.engine.retry(thinking_enabled=mode == "required" or self.model_thinking.isChecked(), **options)
             except ValueError as exc:
@@ -2340,7 +2391,7 @@ class SwarmChatPage(QWidget):
                         self.runs[0][key] = source[key]
                 if "user_message" in source:
                     self._render_transcript(self.runs[0])
-                fresh = source["pattern"] == "adaptive" or requires_fresh_preset_retry(
+                fresh = source["pattern"] == "adaptive" or source.get("web_search") or requires_fresh_preset_retry(
                     source["task"], source.get("command_history"))
                 self.runs[0]["reused_steps"] = ([] if fresh else
                                                [step["id"] for step in source["steps"] if step["status"] == "completed"])

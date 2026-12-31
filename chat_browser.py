@@ -3,17 +3,16 @@
 import json
 import re
 
-from swarm_browser_protocol import MAX_BROWSER_ACTIONS, chat_navigation, public_url
+from swarm_browser_protocol import MAX_BROWSER_ACTIONS, chat_navigation, public_url, scroll_request, visible_web_question
 
 
 _PREFIX = r"(?:(?:please|can you|could you|would you|use your (?:own )?(?:cursor|pointer) to) +)*"
 _POINTER = re.compile(_PREFIX +
-    r"(?:(?P<scroll>scroll) +(?:the (?:page|tab) +)?(?P<direction>up|down)|"
     r"(?P<verb>click(?: on)?|press|follow|point (?:to|at)|hover (?:on|over)|"
-    r"move (?:the |your )?(?:own )?(?:cursor|pointer|mouse) (?:to|over)) +(?P<label>.+?))"
+    r"move (?:the |your )?(?:own )?(?:cursor|pointer|mouse) (?:to|over)) +(?P<label>.+?)"
     r"(?: in (?:the |this )?(?:browser )?tab)?[.!?]*", re.I)
 _READ = re.compile(_PREFIX + r"(?:read|summari[sz]e|describe|check) (?:this |the |my )?"
-                   r"(?:current |visible |active |open )?(?:browser )?(?:page|tab|website)[.!?]*", re.I)
+                   r"(?:current |visible |active |open )?(?:browser )?(?:page|tab|website|site)[.!?]*", re.I)
 _NAMED = re.compile(_PREFIX + r"(?:open|visit|go to|browse) (?:the )?([a-z][\w -]{0,54}?) "
                     r"(?:website|web page|site)(?: for me)?[.!?]*", re.I)
 _BLANK = re.compile(_PREFIX + r"(?:open|launch|show) (?:a |the |your )?(?:new )?"
@@ -31,6 +30,7 @@ class ChatBrowser:
         self.active = False
         self._action_owner = None
         self.dock.chat_navigation_finished.connect(self.loaded)
+        self.dock.chat_read_cancelled.connect(self._manual_share)
         self.dock.share.clicked.connect(self._manual_share)
         self.dock.tabs.currentChanged.connect(self._manual_share)
 
@@ -155,7 +155,7 @@ class ChatBrowser:
             return
         if self.accept_read():
             c.clear_access_hint()
-            self.dock._share_selected(pointer=bool(_POINTER.fullmatch(text)))
+            self.dock._share_selected(pointer=bool(_POINTER.fullmatch(text) or scroll_request(text)))
 
     def _confirm(self, prompt):
         proposal, self.suggestion = self.suggestion, None
@@ -176,8 +176,9 @@ class ChatBrowser:
             return True
         self.suggestion = self.waiting = self.opening = None
         pane = self.dock.active_browser()
-        pointer = _POINTER.fullmatch(text)
-        read = not c.browser_attachment and _READ.fullmatch(text) and pane
+        scroll = scroll_request(text)
+        pointer = scroll or _POINTER.fullmatch(text)
+        read = not c.browser_attachment and (_READ.fullmatch(text) or visible_web_question(text)) and pane
         if not pointer and c.browser_attachment:
             return None
         addresses, reply, suggestion = chat_navigation(text)
@@ -185,7 +186,7 @@ class ChatBrowser:
         combined = _COMBINED.fullmatch(text)
         if combined and not c.browser_attachment:
             task = combined["task"]
-            if (_POINTER.fullmatch(task) or _READ.fullmatch(task)) and not _QUALIFIED.search(task):
+            if (scroll_request(task) or _POINTER.fullmatch(task) or _READ.fullmatch(task)) and not _QUALIFIED.search(task):
                 urls, question, correction = chat_navigation(combined["open"])
                 if len(urls) == 1 or correction:
                     addresses, reply, suggestion, follow = urls, question, correction, task
@@ -200,7 +201,7 @@ class ChatBrowser:
         blank = _BLANK.fullmatch(text)
         named = _NAMED.fullmatch(text)
         if not (pointer or read or addresses or reply or blank or named) or (
-                not addresses and not follow and _QUALIFIED.search(text.split("://")[0])):
+                not addresses and not follow and not scroll and _QUALIFIED.search(text.split("://")[0])):
             return None
         if not scope:
             c.show_access_hint("Browser tabs are off or unavailable. Check Full access.",
@@ -217,9 +218,9 @@ class ChatBrowser:
                     return True
                 self._read(pane, text)
                 return True
-            if pointer["scroll"]:
-                self.dispatch(prompt, scope, {"action": "scroll_tab", "direction": pointer["direction"].lower()},
-                              pane.page_targets)
+            if scroll:
+                self.dispatch(prompt, scope, {"action": "scroll_tab", "direction": scroll["direction"].lower()},
+                              pane.page_targets, after_scroll=scroll["question"])
                 return True
             verb = pointer["verb"].lower()
             kind = "click_tab" if verb.startswith(("click", "press", "follow")) else "point_tab"
@@ -301,7 +302,7 @@ class ChatBrowser:
             return
         self.dispatch(pending["prompt"], plan["scope"], {"action": fn["name"], **args}, plan["targets"], complete)
 
-    def dispatch(self, prompt, scope, action, targets, complete=None):
+    def dispatch(self, prompt, scope, action, targets, complete=None, *, after_scroll=None):
         c = self.chat
         def current():
             return (scope is not None and scope == self.scope() and c.isVisible() and not c.external_busy
@@ -327,6 +328,15 @@ class ChatBrowser:
                 self.shared = None
             if complete:
                 complete(message)
+            elif after_scroll and result["status"] == "completed" and current() and not c.prompt.toPlainText():
+                # The previous viewport is stale. Ask only the follow-up
+                # question with fresh, scoped text, never prior targets.
+                c._diagnostic_result(prompt, message, "Browser", local_only=True)
+                c.update_controls()
+                if current() and not c.browser_attachment:
+                    c.prompt.setPlainText(after_scroll)
+                    self._read(self.dock.active_browser(), after_scroll)
+                return
             else:
                 c._diagnostic_result(prompt, message, "Browser", local_only=True)
             c.update_controls()

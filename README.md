@@ -1,4 +1,4 @@
-# DREN 2.68.33
+# DREN 2.68.38
 
 DREN is an open-source desktop app for running AI agents and studying language models. Open Chat to connect a model. Use the + menu to create an Agent Swarm, review its tools in Harness Inspector, or open Model Insights to inspect tensors and token probabilities. Training and model inspection require compatible model files and separate worker dependencies.
 
@@ -17,6 +17,14 @@ These packages are unsigned. Windows and macOS still need native testing. If you
 ## Connect a model
 
 Start Ollama with an installed model or configure a provider through Add model. For local Ollama the default endpoint is http://127.0.0.1:11434. Select a model in Chat, send a short prompt and check the reply. Review tool permissions for each session. Hosted providers can receive your prompts and any files or screen text you share.
+
+In **Chat**, open **+ → Subagents**. **Follow Chat** lets the selected model decide when to delegate and uses that same model for each subtask. Choose one or more models to restrict the available helpers, or choose **Off** to work without them. The default limit is four subagents per message, shared across two levels. Each helper receives its assignment. Selecting another provider may send task content to it and incur additional charges.
+
+Chat and Agent Swarm let the selected model request public sources when it needs evidence. Review the search permissions for each session. Web searches can send a query to Mwmbl. Paper searches also use Crossref. A request to read a named website can contact that site directly.
+
+Full access lets the model use the tools you enable. Review commands and note sharing before granting access. Project and personal notes require a compatible shared context service. System package installation on supported Linux systems uses PackageKit and the system's authentication prompt.
+
+**Settings → Share daily activity** is off by default. If you opt in, on days you use DREN the app sends only the text `app_active` to DREN Labs through Google Apps Script, at most once per profile per UTC day. Google receives connection details such as your IP address. This count includes no chats, model names or persistent IDs. You can turn it off in Settings at any time.
 
 For native checkpoints configure a separate Python environment with PyTorch, Transformers, Accelerate and safetensors. Set the worker interpreter and checkpoint in local hardware settings or runtime.json. Some training features require compatible NVIDIA hardware and additional packages such as PEFT. Model licenses and hardware requirements vary.
 

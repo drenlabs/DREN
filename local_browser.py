@@ -711,7 +711,9 @@ class LocalBrowserPane(QFrame):
             except (TypeError, ValueError, KeyError, AttributeError):
                 done(None)
                 return
-            done(text or None)
+            # An otherwise blank view can still be scrollable. Preserve its
+            # valid, empty controls map so an authorized scroll can move it.
+            done(text or ("No visible controls." if controls else None))
 
         script = _READ_PAGE if controls else _TAB_STRUCTURE if structure else _TAB_TEXT
         self.page.runJavaScript(script, QWebEngineScript.ApplicationWorld, extracted)

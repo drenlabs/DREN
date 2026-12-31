@@ -34,6 +34,7 @@ class MemoryPanel(GlassDialog):
         self.setMinimumSize(430, 385)
         self.setWindowModality(Qt.WindowModal)
         self.job, self.reader = LocalJob(self), LocalJob(self)
+        self._refresh_pending = False
         self.checked = {}
         self.current = self.prepared = None
         self.corpus = ""
@@ -138,8 +139,7 @@ class MemoryPanel(GlassDialog):
         self.raise_()
         self.activateWindow()
         self.update_state()
-        if not self.job.busy:
-            self.refresh()
+        self.refresh()
 
     def update_state(self, *_):
         self.rows.setEnabled(not self.job.busy)
@@ -157,11 +157,11 @@ class MemoryPanel(GlassDialog):
         self.recall.setChecked(self.chat.auto_recall and not self.chat.external_session)
         self.recall.blockSignals(False)
         self.recall.setEnabled(not self.chat.external_session and not self.chat.busy)
-        self.route.setText("External chat for the selected destination. Shared memory is off." if self.chat.external_session
+        self.route.setText("External chat. Automatic recall is off. Sharing saved notes requires review." if self.chat.external_session
                            else "On-device chat. Shared notes and conversation text stay on this machine.")
         self.external.setEnabled(not self.chat.busy and bool(self.chat.tag) and not self.chat.external_session)
-        self.edit_btn.setEnabled(bool(self.current) and not self.job.busy)
-        self.del_btn.setEnabled(self.edit_btn.isEnabled())
+        self.del_btn.setEnabled(bool(self.current) and not self.job.busy)
+        self.edit_btn.setEnabled(self.del_btn.isEnabled() and self.current.get("stale") is False)
         self.more.setVisible(self.next_offset is not None)
         self.more.setEnabled(not self.job.busy)
         self.selection.setText(f"{len(self.checked)} saved note(s) checked")
@@ -196,12 +196,15 @@ class MemoryPanel(GlassDialog):
         self.update_state()
 
     def toggle_recall(self, value):
-        if not self.chat.busy and not self.chat.external_session:
+        if not self.chat.busy and not self.chat.external_session and self.chat.auto_recall != bool(value):
             self.chat.auto_recall = bool(value)
+            if self.chat.session_history:
+                self.chat.session_history.schedule()
+        self.update_state()
 
     def enable_external(self):
         if QMessageBox.question(self, "Start external chat?",
-                "Messages may leave this device for the selected model or tools. Shared memory will be off. An empty conversation is required.",
+                "Messages may leave this device for the selected model or tools. Automatic recall will be off. An empty conversation is required.",
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
             return
         try:
@@ -218,11 +221,21 @@ class MemoryPanel(GlassDialog):
             self.status.setText(error)
             if not error:
                 done(result)
+            if self._refresh_pending:
+                self.refresh()
             self.update_state()
         self.job.start(fn, finish)
         self.update_state()
 
     def refresh(self, *_):
+        # Coalesce filters changed during a read without cancelling writes.
+        self._refresh_pending = self.job.busy
+        if self._refresh_pending:
+            return
+        self.reader.cancel()
+        self.current = self.next_offset = None
+        self.preview.clear()
+        self.rows.clear()
         self.page(0)
 
     def load_more(self):
@@ -238,18 +251,27 @@ class MemoryPanel(GlassDialog):
         if query:
             params["query"] = query
         def show(data):
+            if self._refresh_pending:
+                return
             if not offset:
                 self.rows.clear()
             self.page_filter = key
             self.next_offset = data.get("next_offset")
-            for rec in data.get("items", []):
+            records = data.get("items", [])
+            if not offset and not query and self.next_offset is None:
+                keys = {r["key"] for r in records}
+                for removed in self.checked.keys() - keys:
+                    self._uncheck(removed)
+            for rec in records:
                 row = QListWidgetItem(rec["title"] + ("  (expired)" if rec.get("stale") else ""))
                 row.setData(Qt.UserRole, rec)
                 row.setToolTip(rec["key"] + "\n" + rec["source_kind"])
+                checked = self.checked.get(rec["key"])
+                if checked and (not eligible(rec) or checked["revision"] != rec["revision"]):
+                    self._uncheck(rec["key"])
                 if eligible(rec):
                     row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
-                    checked = self.checked.get(rec["key"],{})
-                    row.setCheckState(Qt.Checked if checked.get("revision")==rec.get("revision") else Qt.Unchecked)
+                    row.setCheckState(Qt.Checked if rec["key"] in self.checked else Qt.Unchecked)
                 self.rows.addItem(row)
             self.status.setText("" if self.rows.count() else "No matching notes.")
         self.run(lambda: context_call(params), show, "Reading local notes…")
@@ -261,16 +283,28 @@ class MemoryPanel(GlassDialog):
         self.update_state()
         if row is None:
             return
-        key = row.data(Qt.UserRole)["key"]
+        summary = row.data(Qt.UserRole)
+        key = summary["key"]
         def show(data, error):
-            self.current = (data or {}).get("item")
-            if self.current:
-                rec = self.current
-                self.preview.setPlainText(rec["content"]+"\n\n"+rec["source"]+"\n"+rec["key"])
-            else:
+            rec = (data or {}).get("item")
+            if not rec:
                 self.preview.setPlainText(error or "This note was removed. Refresh to update the list.")
+            elif (rec.get("key") != key or rec.get("revision") != summary.get("revision")
+                  or rec.get("stale") != summary.get("stale")):
+                self.preview.setPlainText("This note changed or expired. Refresh to review it.")
+            else:
+                self.current = rec
+                self.preview.setPlainText(rec["content"]+"\n\n"+rec["source"]+"\n"+rec["key"])
+            if not self.current and not error:
+                self._uncheck(key)
+                row.setFlags(row.flags() & ~Qt.ItemIsUserCheckable)
+                row.setData(Qt.CheckStateRole, None)
             self.update_state()
         self.reader.start(lambda:context_call({"action":"get","key":key}),show)
+
+    def _uncheck(self, key):
+        if self.checked.pop(key, None):
+            self.prepared = None
 
     def check(self, row):
         rec = row.data(Qt.UserRole)
@@ -325,17 +359,22 @@ class MemoryPanel(GlassDialog):
             self.corpus_label.setText(Path(path).name)
             self.invalidate()
 
+    @staticmethod
+    def _training_notes(revisions):
+        records = []
+        for key, revision in revisions.items():
+            row = context_call({"action":"get","key":key}).get("item")
+            if not eligible(row) or row["key"] != key or row["revision"] != revision:
+                raise ValueError("A selected note changed or expired. Refresh and review the selection.")
+            records.append(row)
+        return records
+
     def build(self):
         from memory_training import build_memory_dataset
-        selected = list(self.checked.values())
+        selected = {key: rec["revision"] for key, rec in self.checked.items()}
         corpus, fraction = self.corpus, self.percent.value()
         def work():
-            records = []
-            for rec in selected:
-                row = context_call({"action":"get","key":rec["key"]}).get("item")
-                if not eligible(row) or row["revision"] != rec["revision"]:
-                    raise ValueError("A selected note changed or expired. Refresh and review the selection.")
-                records.append(row)
+            records = self._training_notes(selected)
             return build_memory_dataset(corpus, records, percent=fraction)
         def done(result):
             self.prepared = result
@@ -345,7 +384,11 @@ class MemoryPanel(GlassDialog):
         self.run(work, done, "Preparing a private local dataset…")
 
     def transfer(self):
-        if self.prepared:
-            self.chat.memory_training_requested.emit(str(self.prepared["path"]))
-            self.hide()
+        if self.prepared and not self.job.busy:
+            prepared = self.prepared
+            def checked(_):
+                if self.prepared is prepared and self.isVisible():
+                    self.chat.memory_training_requested.emit(str(prepared["path"]))
+                    self.hide()
+            self.run(lambda: self._training_notes(prepared["revisions"]), checked, "Checking selected notes…")
 

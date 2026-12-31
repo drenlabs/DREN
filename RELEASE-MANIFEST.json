@@ -6,36 +6,36 @@
       "size": 35147
     },
     "README.md": {
-      "sha256": "0d4b1982ae7227455294e810ae11f9a7c6084ff96a9155be6e0937259969a47c",
-      "size": 3665
+      "sha256": "2ef0c4ed0f3fc10100f47c29f8fc522b452057ff0c6f675c6fd022b85a212079",
+      "size": 5064
     },
     "access_catalog.py": {
-      "sha256": "60cea4aa74846815774d926c7059d5eb20c57fa65cbce717fd56746c4059f926",
-      "size": 4274
+      "sha256": "cbbef62a5e7d5d4d809074169dc832295a775b0d1051e3cc728aa3073ddc4e34",
+      "size": 4859
     },
     "access_confirm.py": {
       "sha256": "d49b2a8b0545982936d7927d2bb6d388a340335b8f7357d7650a05037be07e2f",
       "size": 18476
     },
     "account_chat_commands.py": {
-      "sha256": "53f9531dfb19f3837663d45bfc0e616fdfdcdbbd48280b58b6e410d1893be72e",
-      "size": 26021
+      "sha256": "286d917525fc4611e2c2f7abb8ea422fe44f622ec7ef0e1a74c4112ec0b9c84f",
+      "size": 29940
     },
     "account_panel.py": {
       "sha256": "80827e885531becd03ff89ed4de957cb120086b5f1fbaa5ed6fa7a7d514cec39",
       "size": 13931
     },
     "agent_effort.py": {
-      "sha256": "d81e2d1c75fd39e679432fef816cd5f1a74e16035fa9a3d5cd4dd5624df0f8f8",
-      "size": 6491
+      "sha256": "e3764130925bdd001791443c8e67064b0297508490eeabb00733eb72dfcc0078",
+      "size": 14941
     },
     "agent_research.py": {
-      "sha256": "67dbb1155466dd43e58504f31c2b7aace1b7e9ffcd54ea5bda57f713e50931a5",
-      "size": 19408
+      "sha256": "c5343eb29dc54d040c03a9b4097e7d76cb270cc2c91e4565401f1c157dc895a5",
+      "size": 29122
     },
     "ai_tools.py": {
-      "sha256": "7279a8e848642d95b886115f832d644274a7398215366036600356943caa88e5",
-      "size": 34102
+      "sha256": "0d623ca4bf95f01cc8f379af776a192f76b3e9c58e8ec847cc2f5ed35fb31061",
+      "size": 34337
     },
     "ai_tools_view.py": {
       "sha256": "e81fbf9903bc7577f9f13188073901b78db43394ea0709e1856da5b0e7af9e7f",
@@ -46,8 +46,8 @@
       "size": 4931
     },
     "app.py": {
-      "sha256": "a55621d88c3cbc42a756a6f7abdebb33db1cfaf669b81241f8c39479555956ed",
-      "size": 197518
+      "sha256": "6f5314699c1b852dfd7e049731d6af4c55df261a785efdc388ca981934a79fa0",
+      "size": 197764
     },
     "appearance_controls.py": {
       "sha256": "c64257e1d170551106a71783bc67f7e75f722ff8c169fcfd4597414a27edb6d7",
@@ -122,20 +122,32 @@
       "size": 7573
     },
     "browser_pointer.py": {
-      "sha256": "50a6cd0ff7996f8dcce01c6a3db19b826184edc2451bddcb1746e26a59e4787b",
-      "size": 6031
+      "sha256": "d41f4840912684392ca5e454bb999e7b77b679466a97aef610da507bdb76c9cb",
+      "size": 7504
+    },
+    "chat_activity.py": {
+      "sha256": "b2a347a61c404b16c539764807380dbdcd37d698fb2a1ce29ce84ec736578e7f",
+      "size": 7848
     },
     "chat_backend.py": {
       "sha256": "93ebac09951a7e243586ff5ce36e26159541759f21090ec93479cd52bf16da04",
       "size": 19380
     },
     "chat_browser.py": {
-      "sha256": "a159b4861d228cc37fc1591e10b537dae911d4d3eb85f089465737ba12cc6709",
-      "size": 18104
+      "sha256": "db8518cc619581663ab9d31f0c0e1d31480dfb2a4caa89630f5a0390a13f36b1",
+      "size": 18908
     },
     "chat_controls.py": {
       "sha256": "ab7daf1085dc5595884accc59a76c1d26fc5bd4c0cc24e6cdb30c2ffc8b057d7",
       "size": 30592
+    },
+    "chat_delegation.py": {
+      "sha256": "c74f767b51397afe0a1c793849d35b70cc0de1d2c37256dac1d2f1fe4595308d",
+      "size": 10635
+    },
+    "chat_delegation_menu.py": {
+      "sha256": "cd0da74a459f77f1a8916e0a0ea751e8eab6dbb7e659f4e3fa374c8e820c7887",
+      "size": 8709
     },
     "chat_diagnostics.py": {
       "sha256": "55b9216d75ee87a6a40f2313ee1d2ee764b7610f70177798954e477bd2f213a2",
@@ -154,12 +166,16 @@
       "size": 9894
     },
     "chat_resume.py": {
-      "sha256": "4b2cafe32e78e6167b4df3cac6ec056d587c3ef620a2d94932841266e90d0fc4",
-      "size": 9282
+      "sha256": "60334d3d246e79417b8a7ac7725ab6ac52a6eaec6262a6843dda77358505cb0e",
+      "size": 10976
     },
     "chat_view.py": {
-      "sha256": "d16f3266e8ff9ec15a88599e77f9c7291a328011a053b54afb1b91526e4e1c05",
-      "size": 256585
+      "sha256": "ec2a39157e8cecec29da622d0be6afba0752a977426a4e4aa28025437fe98c84",
+      "size": 276897
+    },
+    "chat_workers.py": {
+      "sha256": "04940d3f315e97c89014c1f50a8d9e4551d26f5a014271275fde11c6d2bc1d43",
+      "size": 13064
     },
     "claude_controls.py": {
       "sha256": "54bb350d97659e5c9d2706f2f685c0ed26de82809fa9b1959be3de416205f726",
@@ -178,8 +194,8 @@
       "size": 26303
     },
     "codex_account_chat.py": {
-      "sha256": "cc5201e4be10617daf7308eb3b7589be7ec22095d0230e1709e13cfccb595a3e",
-      "size": 27154
+      "sha256": "db955bbc3fa7d444e8f19a0ca57b26cc4cfa7fa87751261ca5d74c8a91cd9976",
+      "size": 33184
     },
     "command_palette.py": {
       "sha256": "f6bd2687d8158dc83d8cce0ead5cbdac6dba3eef822edbf6b76f0dbc09b40efa",
@@ -192,6 +208,10 @@
     "comparison_view.py": {
       "sha256": "e104b39a1e05369a4cad151a7337bc9a94b0e7cc7872d6ce36e13968be357839",
       "size": 34165
+    },
+    "context_tools.py": {
+      "sha256": "e445a408213c2f1028791afd380f7a9a8a56fa003d2ce6016f8eb17c9cd5399c",
+      "size": 13710
     },
     "conversation_position.py": {
       "sha256": "38188aabf9ba1a17ccf3d6b026d4d05e9bc6aeaface87a89391f03a1c5f7181b",
@@ -212,6 +232,14 @@
     "dataset_doctor.py": {
       "sha256": "59ca9c78a6021b844fa4c336dfa8c895cbe0df79932780b31613d72d2e0e0642",
       "size": 17203
+    },
+    "device_access.py": {
+      "sha256": "830d628659ff78522675aa4def191456e29d2fcd84bcf446a216d90c81229ed5",
+      "size": 5681
+    },
+    "device_tools.py": {
+      "sha256": "982ba2f1f4b8c11092118ced3e3045b13cc8729115a07eaea4739e8bc7b2ab27",
+      "size": 11334
     },
     "diagnostics_view.py": {
       "sha256": "8b8e392cf4f1529cd07c7cec2607a695c1508753e69ef8fa1e2e8ed470c4be08",
@@ -270,16 +298,16 @@
       "size": 9836
     },
     "harness_context.py": {
-      "sha256": "3ec069a0896a4d9ae75948e49f659d6e15f2fa1d170c51a11713ce854a8e028d",
-      "size": 6999
+      "sha256": "fe45e9b893c63cd05fdeaf329921436ba1632c966f08e9d1d917bc8f89057b18",
+      "size": 6775
     },
     "harness_dispatch.py": {
-      "sha256": "98eadd80254c2bb96adeca074dd1e8defdda22b0a58683f37448a542e282e829",
-      "size": 9553
+      "sha256": "532ac9328862c6bbe66e536e26c362fce8223663ee857a109ff4edfc5d6518f9",
+      "size": 10300
     },
     "harness_inspector.py": {
-      "sha256": "09a9ab5eaa10c0fff0255b0d923c7de67bab22ade2c059892fed2a495feaae3b",
-      "size": 11869
+      "sha256": "998dd99319e140c4a47b81f5559c68f02c27ce9e229a95d1f0a7f35546693c81",
+      "size": 11797
     },
     "harness_process.py": {
       "sha256": "d6879e4aeefc1f9d7dfe9bc768962d463d9abe3cb1e9759647c451d68d7205cd",
@@ -330,7 +358,7 @@
       "size": 2113
     },
     "install.py": {
-      "sha256": "60c9940ef194671eebb551ff9bd8cb0c5f55e1b5d295b12f64526c3e3f2a4879",
+      "sha256": "abedb693ac803b9f9535d077a67b7ed4cb21a81fcf5c57d4e422f9bf08cdc339",
       "size": 11539
     },
     "interface_detail.py": {
@@ -350,20 +378,20 @@
       "size": 33116
     },
     "live_assist.py": {
-      "sha256": "a1c8ae4b082480e3bd3ea6cf0655efdb2c0665aeb189ca777687d4259c0906ec",
-      "size": 24831
+      "sha256": "61aad94218fbebe0ecf0800b4056dd0a7e6364fb0175070bf1c39311552b2d4d",
+      "size": 27089
     },
     "live_chat.py": {
-      "sha256": "b486deb1b792775d156865416cb381f0002351aaefcd2f7d5259db7f1c8529f7",
-      "size": 17307
+      "sha256": "08665955df5703b5968262cb957812e97af5d2376f423e79b4e4a1c472366bf0",
+      "size": 18243
     },
     "live_chat_model.py": {
       "sha256": "e231c18fcb9e0a028facedc0526e47d07eb8c8fa00ba033591aef3b16da756d2",
       "size": 10621
     },
     "live_desktop.py": {
-      "sha256": "461990419c0cb8cdd93bc8751e6e5859050e7c7e379cd677d2d9a99f4d5a39d3",
-      "size": 30375
+      "sha256": "9a2c0c6e5ec3ab7bc7ac9d008caa29c5a88d133b0d1567e7a7625af1fcf3984b",
+      "size": 33300
     },
     "live_glass.py": {
       "sha256": "f9836e9cbcdd01030df51a9c09dff0707cffcb8e0a33f45746be0a71177ca336",
@@ -378,12 +406,12 @@
       "size": 19311
     },
     "live_overlay.py": {
-      "sha256": "0fb4d8387cca60f53868c571fa2ce6423948f6276fbd75e73340f6c4ef982854",
-      "size": 20495
+      "sha256": "373726019879f6d44963974d9e8f9f01ccd2312328007579dd47c2193bd3f53b",
+      "size": 20894
     },
     "live_panel.py": {
-      "sha256": "54e609808bd92d6f22ea89f2a28593cf11da893fa142848a4ed37b1f42fbd966",
-      "size": 82170
+      "sha256": "6be55ab8a964077e4369457ed02af661be1c106dc5b6971e2e52c50bed250fe2",
+      "size": 88252
     },
     "live_position.py": {
       "sha256": "b8a4fd601b315338e80c9b96af9a207c349a0083aa94690235cbb690fa9f76bf",
@@ -406,8 +434,8 @@
       "size": 9983
     },
     "local_browser.py": {
-      "sha256": "5387972139dd70003c13e7feb909e062fa10f86407c1bc451d90323984d37276",
-      "size": 34664
+      "sha256": "8e51c08c8f17920eaba5077b50dae4846e2265c5f0d82ea824219e436fd1e162",
+      "size": 34859
     },
     "local_hardware_view.py": {
       "sha256": "b4980e19e45d4bb0d03c4d53da0cf8346630ab256380a6f396345779e8349ca4",
@@ -430,8 +458,8 @@
       "size": 1266
     },
     "memory_panel.py": {
-      "sha256": "e0bf6bd022e02438574aa0d38fa3685f3e7564b0e178a90aae27bf56ac4e788f",
-      "size": 15940
+      "sha256": "498feae026d151f6dd673b66c0ce70347eeecbc1e4e5df451fbf85c23c3703d4",
+      "size": 17976
     },
     "memory_training.py": {
       "sha256": "ffc9e33b733cb568449c5ca4d2a7acae5ac082154d60c8ae428b7fc3d7c86e91",
@@ -446,8 +474,8 @@
       "size": 14045
     },
     "model_controls.py": {
-      "sha256": "88166b3353d27f51b4d7f1e144af297d20edd8c2c08a40a93e0a68280377a8ff",
-      "size": 42202
+      "sha256": "04049d0b8206031ef83270a9ae6ee7e18e8df664c2ac61a48a9ed21631c89728",
+      "size": 38861
     },
     "model_data.py": {
       "sha256": "9fbfca0b4b0511266b7ed30d0eb3c6ea7dfd0e6766fa73c7caaf3b89aed002d5",
@@ -470,12 +498,16 @@
       "size": 20206
     },
     "ollama_chat.py": {
-      "sha256": "fe5a39c9c171ca499da5b292f89b21533189819e5bbb79d83639b22cd8444acb",
-      "size": 22947
+      "sha256": "34ebaaee7719dd59ceb9fd1d1a2fcdc0a7d866fcfbf164044e9ebdd2f3cc1c3f",
+      "size": 23288
     },
     "ollama_placement.py": {
       "sha256": "6abf29a95cce113f2115fda93383ac0f6d9c75b57459688855cfcb188ccf9c65",
       "size": 1088
+    },
+    "package_tools.py": {
+      "sha256": "2ff4ed3159b3268498299b848dd9cce4600cea55b3cf7e39dc46e10a6af4a522",
+      "size": 9673
     },
     "packaging/check_metal.py": {
       "sha256": "4e56b207f2892bdf2434405cbdbe3026312e5528d876d856f84bc220397154e5",
@@ -498,11 +530,11 @@
       "size": 7121
     },
     "packaging/public_files.py": {
-      "sha256": "68777b98d6db788fd7e2d9f8f0f9bba3a0a58c5423782f66031c415018126154",
-      "size": 5590
+      "sha256": "18272250ea9756edf5f2aadb4bbee46c0f2783b7481b5aedaa9f7f6361370d2a",
+      "size": 5812
     },
     "packaging/public_release.py": {
-      "sha256": "28f8d4a16625ac3aef946c23ae587cede8491c2b8ac28fa04485eb16c08dfcfc",
+      "sha256": "eb0ddc3553c6e2e05cc111c26cd102eca02dc94adba9fd3150bd92f2425e7df6",
       "size": 4329
     },
     "packaging/smoke_desktop.py": {
@@ -538,8 +570,8 @@
       "size": 15978
     },
     "provider_chat.py": {
-      "sha256": "cc72d89a192c4ebb931dec87ea251812beabca646d226da129199b7e5818ee54",
-      "size": 34202
+      "sha256": "fa9ed53ce03e5bac30d0fed471d023b14c993675d562b86d8289b36a5f0e331a",
+      "size": 35093
     },
     "provider_settings.py": {
       "sha256": "328365ebe2944ac845bad1795e1f190841fdb91c700dff9d33959714c6c5fd01",
@@ -614,16 +646,16 @@
       "size": 14820
     },
     "session_history.py": {
-      "sha256": "efafb3c6f9f5b4a14e44da161ecd13d978e0666bef1f814fd42030e779d20395",
-      "size": 12566
+      "sha256": "2e3f05917fe987f7312208b0874e70fe7a2093596a1e9d0f09b01fa54829ab40",
+      "size": 14402
     },
     "session_identity.py": {
       "sha256": "b951ce9eb571bfe8b0d88df25244f1a67aa8fff693243cd1afdfed120629cd79",
       "size": 7629
     },
     "session_memory.py": {
-      "sha256": "923b30ffba7d00d16665705789cfeb3091c710af43a242267cca29cc1b6ab754",
-      "size": 10137
+      "sha256": "f60a89549e784d5104781f03ebe041a6253be2cc5325a51af43ea39de68118b0",
+      "size": 13978
     },
     "session_resume.py": {
       "sha256": "48059a70f1426215c6365e21d32c55f197d34adc8a32806311b5e0c7c1f5d0ab",
@@ -642,16 +674,16 @@
       "size": 10489
     },
     "swarm_account_tools.py": {
-      "sha256": "46a0f711914537c336c0eca15359b2b6143c8fd57c180ed6cf2d8b15d4198940",
-      "size": 11199
+      "sha256": "c3957d5373d3976169adc9291b0b0d929e59df9ad6165fe728a303f27609a0ed",
+      "size": 12430
     },
     "swarm_browser.py": {
-      "sha256": "f0c9c3d946dafd1068c431dde314593dd45cc443b86a699e49c7d0516b9629a3",
-      "size": 55463
+      "sha256": "9c1413a67f04449f6cffc57514922b761b4d2739a3d251a458c3de203f4807ff",
+      "size": 56734
     },
     "swarm_browser_protocol.py": {
-      "sha256": "71f231de1b2105b1d15005b1a146463824f14501cb46a9445385944c653ef937",
-      "size": 12697
+      "sha256": "d0de1ccab721c63aa3eedfe35af5eec120f410255fb04171cf42963aa88024a5",
+      "size": 14301
     },
     "swarm_bubble.py": {
       "sha256": "b7fc4af33030dd90b8d8f6d1f7de4e29c9b2d17acf27792ef95a051b3214d8ca",
@@ -678,8 +710,8 @@
       "size": 8199
     },
     "swarm_engine.py": {
-      "sha256": "8b7ddbbdbec220e15c9e8aab68a2009cc5977328742daaf0ed175fa208b0ef08",
-      "size": 124033
+      "sha256": "dd7615f63c0905c3e63153d6e111c9a09c65b2684d64f3584362b5940be65f57",
+      "size": 133852
     },
     "swarm_file_view.py": {
       "sha256": "9d3d3b2beaf751e7872d39bfea0cb2727fdc0f350465e0b2a3926ccfc1234f7a",
@@ -726,16 +758,16 @@
       "size": 13914
     },
     "swarm_tools.py": {
-      "sha256": "53e9362f7942ca834e1dbfb98f26e76abbcae478bf1297fc430919d470cab72d",
-      "size": 15665
+      "sha256": "ee2903038833fdf5a2cfd863087d9e0eb248adc95f9ec367e1b0ca46c24b4cb0",
+      "size": 22153
     },
     "swarm_transition.py": {
       "sha256": "a25ba8d5759c414174ebc66c7465529fa48ef99380ebbde584cc3a429c150f9f",
       "size": 8235
     },
     "swarm_view.py": {
-      "sha256": "e3d6f725d365313bac33a8c1ec003cc5972ab6be84aa704281c3af573108e804",
-      "size": 155893
+      "sha256": "472b9d44b194bcc5f747a2a199cd1e2c1a07ccfcb7e1e7b4e97403a1d25f7f9e",
+      "size": 159125
     },
     "tab_requests.py": {
       "sha256": "d9f81a6ef661946922d53ae194c06435ae63e5a17d2130c7832acc269047b114",
@@ -777,6 +809,10 @@
       "sha256": "ae1dcfdddb265f04a63d3d4296772c257ed713aec5e5bdd73719c0c92963684f",
       "size": 3066
     },
+    "usage_counts.py": {
+      "sha256": "25a6b155d92e5454450b35205854623c70366582ca3c6bd301e788abff450830",
+      "size": 8685
+    },
     "weight_programming.py": {
       "sha256": "57f78a6ac0ca6e42705cd3a0b32d2e17eba8b816bf86d477b5c5431fabc47cdf",
       "size": 23968
@@ -806,12 +842,12 @@
       "size": 13655
     },
     "workspace_data.py": {
-      "sha256": "a3c012f4849e9854c7454f224d4eebb423b290d70afe76f7dafa30b1617be2ea",
-      "size": 24782
+      "sha256": "b6be50c85bead9f35f5a93b3fb82a0bc7c768584de628b7067b5f509e55295ba",
+      "size": 26470
     },
     "workspace_links.py": {
-      "sha256": "fc8220bc83023d5f4f85e920d4fb0cb8d068c31dbd175dbabd99b1ccdab7c4cf",
-      "size": 16509
+      "sha256": "2551239a6886c235f9c89467f6641f165f279de1121360e85f4c1d345d40cec5",
+      "size": 19776
     },
     "workspace_tools.py": {
       "sha256": "02c6875f8519ebc9c3efb540ed32df298e10b85f2e61e8ad94bb04e816fcb63b",
@@ -820,5 +856,5 @@
   },
   "license": "GPL-3.0-only",
   "target": "source",
-  "version": "2.68.33"
+  "version": "2.68.38"
 }

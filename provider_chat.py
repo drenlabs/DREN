@@ -266,6 +266,7 @@ class ProviderChatClient(QObject):
         self.refused = False
         self.stop_reason = ""
         self.parts = []
+        self._response_summary = ""
         self.input_tokens = self.output_tokens = None
         self.cached_tokens = self.cache_write_tokens = self.reasoning_tokens = None
         self.generation_seconds = self.openrouter_cost = None
@@ -425,6 +426,15 @@ class ProviderChatClient(QObject):
                     self.stop_reason = reason
                 else:
                     self.stop_reason = "completed"
+                # Only the provider's published summary belongs in the UI.
+                # Never parse raw reasoning, encrypted data or signature fields.
+                self._response_summary = "\n\n".join(
+                    part["text"] for item in response.get("output") or ()
+                    if isinstance(item, dict) and item.get("type") == "reasoning"
+                    and isinstance(item.get("summary"), list)
+                    for part in item["summary"] if isinstance(part, dict)
+                    and part.get("type") == "summary_text" and isinstance(part.get("text"), str)
+                )[:16384]
                 text = self._response_suffix(response)
                 self.seen_end = True
                 usage = response.get("usage") or {}
@@ -591,6 +601,9 @@ class ProviderChatClient(QObject):
                            tokens_per_second=self.output_tokens / self.generation_seconds)
         if self.openrouter_cost is not None:
             metrics["openrouter_cost"] = self.openrouter_cost
+        if self._response_summary:
+            metrics["reasoning_summary"] = self._response_summary
+            self._response_summary = ""
         self._done(text, metrics, self.cancelled)
 
     def _account_finished(self, text, metrics, cancelled):
@@ -604,7 +617,7 @@ class ProviderChatClient(QObject):
     def _done(self, text, metrics, cancelled):
         if self.json_reply:
             metrics["json_status"] = "cancelled" if cancelled else json_reply_status(text, metrics["hit_token_limit"])
-        self.runtime = metrics
+        self.runtime = {k: v for k, v in metrics.items() if k != "reasoning_summary"}
         self.event.emit({"type": "done", "id": self.serial, "text": text, "thinking": "", "metrics": metrics,
                          "insights": {}, "tool_calls": [], "assistant_message": {"role": "assistant", "content": text},
                          "cancelled": cancelled})
@@ -617,9 +630,9 @@ class ProviderChatClient(QObject):
         self._state("unloaded")
         self.failed.emit(error)
 
-    def answer_account_command(self, token, text, share):
+    def answer_account_command(self, token, text, share, *, success=True):
         if self.account_turn and self.profile.get("provider") == "chatgpt":
-            self.account_turn.answer_command(token, text, share)
+            self.account_turn.answer_command(token, text, share, success=success)
 
     def cancel(self):
         if self.account_turn:

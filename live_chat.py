@@ -11,11 +11,17 @@ from PySide6.QtWidgets import (
 
 from access_confirm import _PermissionSwitch
 from glass_theme import _mix, _rgba, theme
+from live_assist import _STOP_COMMANDS
 import live_desktop
 from live_glass import ChatModelLabel, live_action_fill, paint_live_sheet
 from motion_widgets import GlassTabBar
 from popup_widgets import GlassMenu
 from swarm_chat_widgets import SwarmIconButton
+
+
+def _stop_command(text):
+    command = text.strip().casefold().rstrip(" .!?")
+    return command if command in _STOP_COMMANDS else ""
 
 
 class LiveButton(QToolButton):
@@ -231,15 +237,16 @@ class LiveChatSheet(QWidget):
         if self.guide_only:
             guide, microphone = True, bool(active and microphone)
         key = binding if binding is not None else selected
-        if self._binding is not None and key != self._binding:
-            # A draft written for one account must not move to a different one.
+        rebound = self._binding is not None and key != self._binding
+        if rebound:
+            # Drafts and pending access edits belong to the previous account.
             self.command.clear()
             self._closed_draft = False
         self._binding = key
         self._ready = bool(selected and ready)
         mode = self.guide
         draft = self._closed_draft or (self.isVisible() and bool(self.command.text().strip()))
-        editing = self.isVisible() and active == self.active
+        editing = not rebound and self.isVisible() and active == self.active
         keep_mode = (draft and mode) or (editing and mode != self._session[1])
         self._session = (selected or "", bool(guide), bool(microphone))
         self.model_label.set_model(title or selected)
@@ -263,13 +270,18 @@ class LiveChatSheet(QWidget):
             self.notice.setText("The model can explain your screen and point out controls." if self.guide else
                                 "The model can click, type and open apps automatically.")
         self.command.setPlaceholderText("Ask about your screen" if self.guide else "Give a computer command")
-        command = bool(self.command.text().strip())
+        command = self.command.text().strip()
+        cancel_start = not self.active and bool(_stop_command(command))
         changed = self.values()[:2] != self._session[:2]
         self.stop.setVisible(self.active)
-        self.action.setVisible(not self.active or command or changed)
-        self.action.setText(("Send" if command else "Apply") if self.active else
-                            ("Start and send" if command else "Start Live"))
-        self.action.setEnabled(self._ready)
+        self.action.setVisible(not self.active or bool(command) or changed)
+        if cancel_start:
+            self.action.setText("Cancel")
+        elif self.active:
+            self.action.setText("Send" if command else "Apply")
+        else:
+            self.action.setText("Start and send" if command else "Start Live")
+        self.action.setEnabled(self._ready or cancel_start)
         status = self._status
         if not self._ready and status:
             self.notice.setText(status)
@@ -282,22 +294,27 @@ class LiveChatSheet(QWidget):
         self.page.live_stop_requested.emit()
 
     def from_chat(self, command):
-        if command.casefold() == "stop":
+        stop = _stop_command(command)
+        if stop and (not self.active or stop in {"stop", "stop sharing", "end live"}):
             self._stop()
         elif self.active and command:
             self.page.live_start_requested.emit(*self._session, command)
         else:
-            if command:
-                self.command.setText(command)
-            self.present()
+            self.present(command)
 
     def submit(self):
         text = self.command.text().strip()
         if not self.action.isEnabled() or (not text and self.action.isHidden()):
             return
+        stop = _stop_command(text)
         self.command.clear()
+        if stop and (not self.active or stop in {"stop sharing", "end live"}):
+            self._stop()
+            return
+        # A task interruption must not apply pending changes to desktop access.
+        settings = self._session if stop else self.values()
         self.hide()
-        self.page.live_start_requested.emit(*self.values(), text)
+        self.page.live_start_requested.emit(*settings, text)
 
     def toggle(self):
         if self.isVisible():
@@ -305,8 +322,12 @@ class LiveChatSheet(QWidget):
         else:
             self.present()
 
-    def present(self):
+    def present(self, command=""):
         self.page.live_setup_requested.emit()
+        # Setup can rebind to a new Chat model and clear the previous draft.
+        # Only the command just typed in Chat belongs to the new selection.
+        if command:
+            self.command.setText(command)
         self._closed_draft = False
         self.anchor.setChecked(True)
         self.microphone.ensurePolished()

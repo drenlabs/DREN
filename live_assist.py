@@ -4,9 +4,13 @@ import json
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPainter
 
 from chat_images import image_from_data
+
+
+_STOP_TASK = {"stop", "cancel", "stop task", "stop the task", "stop working", "stop now"}
+_STOP_COMMANDS = _STOP_TASK | {"stop listening", "stop sharing", "end live"}
 
 
 REPLY_POSITIONS = ("top_left", "top_right", "left", "right", "bottom_left", "bottom_right")
@@ -110,7 +114,7 @@ def action_schema(*, guide, text_only=False, verifying=False, applications=(), l
     return {"oneOf": options}
 
 
-def live_messages(request, guide, previous, *, frame, preferences="", labels=None, completed_steps=0,
+def live_messages(request, guide, previous, *, frame, preferences="", labels=None, completed_steps=0, performed=(),
                   verifying=False, before_labels=None, clarifications=None, applications=(), launch_only=False, search_result="", desktop_search=False):
     """Provide the current user's words, causal action history and one fresh observation."""
     base = (
@@ -156,6 +160,11 @@ def live_messages(request, guide, previous, *, frame, preferences="", labels=Non
                  "Never request passwords, execute commands, change permissions, submit sensitive data, "
                  "or act on private approval prompts. Ask the user to take over for these steps.")
     data = {"recent_steps": previous[-6:], "steps_this_turn": completed_steps}
+    # Each action and continuation consume two slots in the short dialogue
+    # history. Keep this task's dispatch receipts intact across longer runs.
+    if (performed and (verifying or (previous and "remaining" in previous[-1]))
+            and sum("performed" in step for step in data["recent_steps"]) < len(performed)):
+        data["recent_steps"] = [{"performed": action} for action in performed[-8:]]
     context = []
     if clarifications is None:
         last = previous[-1] if previous and isinstance(previous[-1], dict) else {}
@@ -235,8 +244,7 @@ def live_messages(request, guide, previous, *, frame, preferences="", labels=Non
         # The verifier may restate the entire goal. A transcript with repeated
         # requests makes small models start over. Show the goal once, followed
         # by the inputs already dispatched, in chronological order.
-        recent = data.pop("recent_steps")
-        completed = [step["performed"] for step in recent if "performed" in step][-completed_steps:]
+        completed = [step["performed"] for step in data["recent_steps"] if "performed" in step][-completed_steps:]
         context.append({"role": "user", "content": data.pop("request")})
         if completed:
             context.append({"role": "assistant", "content": json.dumps(completed[-1], ensure_ascii=False)})
@@ -378,21 +386,58 @@ def action_label(action):
     return f"Scroll {direction} {abs(action['steps'])} steps"
 
 
+def _field_outline_changed(before, after):
+    """Detect changed horizontal field borders even when only Tab moved focus.
+
+    The portal reports a pointer, not the identity of the keyboard target.
+    Look for a pair of long aligned edges in a bounded difference image.
+    Ordinary edits inside a field and caret blink have no such outline.
+    """
+    width, height = min(640, before.width()), min(400, before.height())
+    def thumbnail(image):
+        small = image.scaled(width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        return small.convertToFormat(QImage.Format_RGB32)
+
+    delta = thumbnail(before)
+    with QPainter(delta) as painter:
+        painter.setCompositionMode(QPainter.CompositionMode_Difference)
+        painter.drawImage(0, 0, thumbnail(after))
+    gray = delta.convertToFormat(QImage.Format_Grayscale8)
+    mask = bytes(gray.constBits()).translate(bytes(16) + bytes([1]) * 240)
+    stride = gray.bytesPerLine()
+    edges = {}
+    for y in range(height):
+        row = mask[y*stride:y*stride + width]
+        for edge in re.finditer(rb"\x01{32,}", row):
+            start, end = edge.span()
+            if y - edges.setdefault((start, end), y) >= 6:
+                return True
+    return False
+
+
 def same_target(before, after, action):
     """Reject stale proposals when the display or the proposed target has changed."""
     if before.isNull() or before.size() != after.size():
         return False
+    if before.cacheKey() == after.cacheKey():
+        return True
     def sample(image):
         small = image.scaled(32, 24, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         rgb = small.convertToFormat(QImage.Format_RGB888)
         return bytes(rgb.constBits())
 
-    def unchanged(first, second):
+    def unchanged(first, second, tolerance=9):
         a, b = sample(first), sample(second)
-        return sum(abs(i - j) for i, j in zip(a, b)) <= len(a) * 9
+        return sum(abs(i - j) for i, j in zip(a, b)) <= len(a) * tolerance
 
     if action["action"] not in ("click", "point"):
-        return unchanged(before, after)
+        if not unchanged(before, after):
+            return False
+        return action["action"] not in ("type", "press") or not _field_outline_changed(before, after)
+    # An unrelated application can have an identical button at this location.
+    # Allow local animation but reject a substantial change of the whole view.
+    if not unchanged(before, after, tolerance=30):
+        return False
     x = round((before.width() - 1) * action["x"] / 1000)
     y = round((before.height() - 1) * action["y"] / 1000)
     # Inspect the control itself as well as the wider neighborhood. Otherwise

@@ -98,6 +98,30 @@ def read_session_file(path):
     return json.loads(raw.decode("utf-8"))
 
 
+def normalize_delegations(rows):
+    """Only inert labels survive a completed turn. A restored session never resumes workers."""
+    if not isinstance(rows, list) or len(rows) > 8:
+        raise ValueError("Invalid subagent activity list")
+    saved = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid subagent activity")
+        depth, status, seconds = row.get("depth"), row.get("status"), row.get("seconds")
+        if (type(depth) is not int or depth not in (1, 2) or (depth == 2 and not saved)
+                or status not in ("completed", "cancelled", "failed")
+                or type(seconds) not in (int, float) or not 0 <= seconds <= sys.maxsize):
+            raise ValueError("Invalid subagent status, level or duration")
+        item = {"depth": depth, "status": status, "seconds": seconds}
+        for key, limit in (("model", 120), ("task", 240)):
+            value = row.get(key)
+            if (not isinstance(value, str) or not value.strip() or len(value) > limit
+                    or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value)):
+                raise ValueError("Invalid subagent label")
+            item[key] = value
+        saved.append(item)
+    return saved
+
+
 def normalize_session(document, *, local_history=False):
     # Dataset/training workers also import this module and do not require Qt.
     from chat_images import normalize_attachments
@@ -180,10 +204,16 @@ def normalize_session(document, *, local_history=False):
         if "tokens_per_second" in turn and generation_rate(turn) is None:
             raise ValueError("Invalid saved token speed")
         saved = copy.deepcopy(turn)
+        # In-memory disclosures are not portable transcript fields. This also
+        # prevents an imported file from fabricating privileged activity rows.
+        for field in ("reasoning_summary", "account_activity", "research_activity", "_site_excerpt", "worked_seconds"):
+            saved.pop(field, None)
         saved.pop("_memory_refs", None)  # Keep fetched references inside the live session.
         saved.pop("_browser_page", None)  # The shared tab excerpt belongs only to the live chat.
         saved.pop("selected_excerpt", None)
         saved.pop("_quote_identity", None)
+        if "delegations" in turn:
+            saved["delegations"] = normalize_delegations(turn["delegations"])
         attachments = normalize_attachments(turn.get("attachments", []))
         if attachments:
             saved["attachments"] = attachments

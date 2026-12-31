@@ -43,9 +43,33 @@ _INTERACT = r"""
     const page=globalThis.drenPage, command=COMMAND;
     if(!page || document.visibilityState!=='visible' || location.href!==page.href) return '';
     if (command.scroll) {
-        window.scrollBy({top:Math.round(innerHeight*.72)*command.scroll,behavior:'instant'});
+        // Many document viewers and app shells scroll a central article
+        // inside a fixed viewport. Choose the largest visible scroll surface
+        // at a central hit point, never an editable control or a hidden node.
+        const root = document.scrollingElement;
+        let area = root, x = innerWidth*.84, y = innerHeight*.55, best = 0;
+        for (const u of [.5,.35,.65]) {
+            const hit = document.elementFromPoint(innerWidth*u,innerHeight*.5);
+            for (let el=hit; el && el!==root; el=el.parentElement) {
+                if (el.scrollHeight<=el.clientHeight+1 ||
+                    !['auto','scroll','overlay'].includes(getComputedStyle(el).overflowY) ||
+                    el.closest('form,input,textarea,select,[contenteditable],[role="textbox"],[inert],[hidden]')) continue;
+                const rect=el.getBoundingClientRect();
+                const left=Math.max(0,rect.left), right=Math.min(innerWidth,rect.right);
+                const top=Math.max(0,rect.top), bottom=Math.min(innerHeight,rect.bottom);
+                const size=(right-left)*(bottom-top);
+                if (size>best && size>=innerWidth*innerHeight*.18) {
+                    area=el; best=size; x=left+(right-left)*.84; y=top+(bottom-top)*.55;
+                }
+            }
+        }
+        if (!area) return '';
+        const before=area.scrollTop;
+        const step=Math.max(1,Math.round(Math.min(area.clientHeight,innerHeight)*.72));
+        area.scrollBy({top:step*command.scroll,behavior:'instant'});
+        const moved=(area.scrollTop-before)*command.scroll>0;
         globalThis.drenPage=null;
-        return JSON.stringify({x:innerWidth*.84,y:innerHeight*.55});
+        return JSON.stringify({x,y,moved});
     }
     const item=page.targets[command.id-1];
     if (!item) return '';
