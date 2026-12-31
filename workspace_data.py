@@ -206,7 +206,8 @@ def normalize_session(document, *, local_history=False):
         saved = copy.deepcopy(turn)
         # In-memory disclosures are not portable transcript fields. This also
         # prevents an imported file from fabricating privileged activity rows.
-        for field in ("reasoning_summary", "account_activity", "research_activity", "_site_excerpt", "worked_seconds"):
+        for field in ("reasoning_summary", "account_activity", "research_activity", "_site_excerpt", "worked_seconds",
+                      "_command_views", "_turn_profile"):
             saved.pop(field, None)
         saved.pop("_memory_refs", None)  # Keep fetched references inside the live session.
         saved.pop("_browser_page", None)  # The shared tab excerpt belongs only to the live chat.

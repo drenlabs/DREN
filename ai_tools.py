@@ -114,11 +114,11 @@ TAB_DEFINITIONS = {
         {"format": {"type": "string", "enum": ["text", "structure", "controls"]},
          "offset": {"type": "integer", "minimum": 0}}),
     "navigate_web_tab": _definition(
-        "navigate_web_tab", "Navigate web tab", "Use the visible DREN pointer. Scroll up or down to read the new viewport. "
+        "navigate_web_tab", "Navigate web tab", "Use point to hover with the pink DREN pointer. Scroll up/down one step or to top/bottom, then read the new viewport. "
         "Before pointing or clicking read format=controls for fresh target numbers. Re-read after navigation.",
         {"action": {"type": "string", "enum": ["point", "click", "scroll"]},
          "target": {"type": "integer", "minimum": 1, "maximum": 24},
-         "direction": {"type": "string", "enum": ["up", "down"]}}, ("action",)),
+         "direction": {"type": "string", "enum": ["up", "down", "top", "bottom"]}}, ("action",)),
 }
 TOOL_TITLES.update({key: item["function"]["title"] for key, item in TAB_DEFINITIONS.items()})
 
@@ -510,7 +510,8 @@ def _run_command(arguments, context):
     request = execute_workspace_tool("host_run_command", arguments, context)["request"]
     if request["administrator"]:
         raise ValueError("Run commands cannot elevate privileges.")
-    result = execute_approved_action(request, context.get("_cancel_event"), agent=True)
+    result = execute_approved_action(request, context.get("_cancel_event"), agent=True,
+                                     on_output=context.get("_process_preview"))
     return {key: result[key] for key in ("status", "message", "returncode", "output", "output_truncated")
             if key in result}
 

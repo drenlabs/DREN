@@ -61,7 +61,7 @@ from widgets import (
 
 ROOT = Path(__file__).resolve().parent
 APP_ID = "org.local.dren.modelinsights.public"
-VERSION = "2.68.39"
+VERSION = "2.68.46"
 
 SIDEBAR_RAIL = 68
 SIDEBAR_MIN = 232
@@ -552,6 +552,9 @@ class MainWindow(QMainWindow):
         self.build_configuration()
         self.build_raw()
         self.chat_page = ChatPage(self)
+        self.chat_page.context_hardware = lambda: self.hardware_data
+        from swarm_memory import model_input
+        self.chat_page.context_runtime = lambda name: model_input(self, name)["runtime"]
         from floating_conversation import FloatingConversation
         self.chat_page.desktop = FloatingConversation(self, self.chat_page, chat=True)
         self.chat_page.minimize_chat.show()
@@ -587,6 +590,7 @@ class MainWindow(QMainWindow):
         self.chat_page.benchmark_finished.connect(self.local_benchmark_finished)
         self.tabs.addTab(self.chat_page, "Chat")
         self.workshop = WorkshopPage(self.chat_page, self, persist=self.persist)
+        self.chat_page.waits.jobs = self._experiment_jobs
         self.chat_page.memory_training_requested.connect(self.review_memory_dataset)
         self.chat_page.runtime_changed.connect(self.workshop.experiments.comparison.update_controls)
         self.workshop.weight_programming.focus_requested.connect(self.open_weight_programming)
@@ -2154,6 +2158,7 @@ class MainWindow(QMainWindow):
         page.explicit_session = key != "swarm"
         self.swarm_pages.append(page)
         page.engine.set_pool(self.swarm_pool)
+        page.engine.waits.jobs = self._experiment_jobs
         page.sheet.desktop = FloatingConversation(self, page)
         page.sheet.desktop.title = page.team_name
         for team in self.swarm_pages:
@@ -2411,6 +2416,7 @@ class MainWindow(QMainWindow):
             return
         keys, thinking, vision, verified = {}, [], [], set()
         thinking_options = {}
+        parameter_counts = {}
         current_keys = set()
         for tag in self.remote_models:
             if not isinstance(tag, dict) or not isinstance(tag.get("name"), str):
@@ -2426,6 +2432,12 @@ class MainWindow(QMainWindow):
             if caps and "completion" not in caps:
                 continue
             keys[name] = key
+            for record in (details, probe, tag):
+                info = record.get("model_info")
+                count = info.get("general.parameter_count") if isinstance(info, dict) else None
+                if type(count) is int and count > 0:
+                    parameter_counts[name] = count
+                    break
             if caps or key in self.cache or key in self.swarm_checks:
                 verified.add(key)
             if "thinking" in caps:
@@ -2445,6 +2457,7 @@ class MainWindow(QMainWindow):
         verified_names = {name for name,key in keys.items() if key in verified}
         for page in pages:
             page.private_model_check = verified_names.__contains__
+            page.context_parameters = parameter_counts
             page.set_models(keys, thinking_models=thinking, vision_models=vision,
                                        local_models=checkpoints, native_thinking_modes=native_modes,
                                        thinking_options=thinking_options)
@@ -3557,6 +3570,18 @@ class MainWindow(QMainWindow):
         if not busy:
             self.apply_catalog(self.remote_models)
 
+    def _experiment_jobs(self):
+        """Opaque liveness flags only. Waiting never shares logs or settings."""
+        experiments = self.workshop.experiments
+        if experiments.queue.busy:
+            yield "queue"
+        elif self.workshop.training.trainer.busy:
+            yield "training"
+        if experiments.comparison.active:
+            yield "comparison"
+        if experiments.builder.job.busy:
+            yield "dataset"
+
     def sync_gpu_controls(self, *_):
         experiments = self.workshop.experiments
         training_busy = self.workshop.training.trainer.busy or experiments.gpu_busy
@@ -3580,7 +3605,7 @@ class MainWindow(QMainWindow):
                     notice += " Unloading clears live weight edits."
             page.set_gpu_notice(notice)
         self.research.refresh_models()
-        if training_busy or self.chat_page.external_busy:
+        if training_busy or self.chat_page.training_active:
             self.chat_page.set_external_busy(training_busy, reason)
         self.workshop.training.update_controls()
         experiments.comparison.update_controls()

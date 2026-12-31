@@ -68,7 +68,11 @@ def chat_context(page, messages, options):
         research=research,
         local=is_private,
     )
-    if research:
+    if pending.get("_browser_page") and not names:
+        # The visible viewport was captured before this answer-only turn. The
+        # model needs its evidence, never a new grant to act on instructions in it.
+        env.update(web="provided evidence", focus="shared browser page", access="answer only")
+    elif research:
         env["access"] = "answer only"
     elif pending.get("research_sources") and not has_results and not pending.get("question_prompt"):
         env["research_sources"] = pending["research_sources"]
@@ -99,7 +103,17 @@ def chat_context(page, messages, options):
             messages[0]["content"] += "\n\n" + offer
         if custom:
             parts = [("Custom profile" if k == "Role / profile" else k, t) for k, t in parts]
-        budget = 2 * (settings["context"] - settings["max_new_tokens"]) - tool_catalog_bytes(tools)
+        tool_bytes = tool_catalog_bytes(tools)
+        # Tool continuations and clarifications may be longer than the first
+        # request. Update both the live dispatch and the next round's profile.
+        if is_private and pending.get("profile") and hasattr(page, "_grow_context"):
+            profile = pending["profile"]
+            window = page._grow_context(profile, messages, tool_bytes)
+            if window > settings["context"]:
+                options["context"] = settings["context"] = window
+                options["profile"] = {**options.get("profile", {}), "context": window}
+                pending["context"] = window
+        budget = 2 * (settings["context"] - settings["max_new_tokens"]) - tool_bytes
         compact = settings.get("context_overflow") == "drop_oldest"
         evidence = []
         if workers and workers.reports:
@@ -168,8 +182,6 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
     names = available.union(commands, account_options.get("account_tool_names") or ())
     if account_options.get("account_command_access"):
         names.add("dren_device_info")
-    if engine._browser_enabled and engine._browser_action_available(role):
-        names.add("browser_actions")
     provider = (engine._api_profile or {}).get("provider") or ("local" if engine._local_path else "ollama")
     style = engine._response_verbosity
     actual, native = configured_route(
@@ -192,6 +204,13 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
         isolation=isolated,
         pattern=engine._pattern,
     )
+    # These actions are returned as JSON, never called as a browser_actions
+    # function. Keep the function list exact for local and account models.
+    if engine._browser_enabled:
+        if role in engine._tab_answer_turns:
+            env["web"] = "provided evidence"
+        elif engine._browser_action_available(role):
+            env["web"] = "via coordinator JSON"
     if not isolated and hasattr(engine, "research_sources"):
         choices = engine.research_sources(role)
         if choices:
@@ -223,7 +242,7 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
             registered=set(engine.tools.names).union(names),
             settings={
                 **profile,
-                "context": 8192,
+                "context": engine._context_window,
                 "max_new_tokens": engine._max_new_tokens,
                 "temperature": 0.0
                 if engine.tools.names or engine._goal and engine._goal.security_finding_count

@@ -125,6 +125,7 @@ class ProviderChatClient(QObject):
     quota = Signal(int, object)
     account_command_requested = Signal(str, str)
     account_tool_requested = Signal(str, str, object)
+    progress = Signal(str)
     state_changed = Signal(str)
     failed = Signal(str)
 
@@ -197,6 +198,7 @@ class ProviderChatClient(QObject):
                                        service_tier=settings.get("openai_service_tier"))
                     turn.command_requested.connect(self.account_command_requested)
                     turn.tool_requested.connect(self.account_tool_requested)
+                    turn.progress.connect(self._account_progress)
                 self.account_turn = turn
                 turn.trace_request = getattr(self, "trace_request", None)
                 turn.trace_response = getattr(self, "trace_response", None)
@@ -206,7 +208,7 @@ class ProviderChatClient(QObject):
                                         "format_requested": "json" if self.json_reply else "text"})
                 self.serial += 1
                 self.context = context
-                turn.delta.connect(lambda text: self.event.emit({"type": "delta", "id": self.serial, "text": text}))
+                turn.delta.connect(self._account_delta)
                 turn.finished.connect(self._account_finished)
                 turn.failed.connect(self._account_failed)
                 self._state("generating")
@@ -606,19 +608,31 @@ class ProviderChatClient(QObject):
             self._response_summary = ""
         self._done(text, metrics, self.cancelled)
 
+    def _account_progress(self, text):
+        if self.sender() is self.account_turn:
+            self.progress.emit(text)
+
+    def _account_delta(self, text):
+        if self.sender() is self.account_turn:
+            self.event.emit({"type": "delta", "id": self.serial, "text": text})
+
     def _account_finished(self, text, metrics, cancelled):
         if self.sender() is not self.account_turn:
             return
+        observation = None
+        if not cancelled and text.lstrip().startswith(("<dren_sleep>", "{")):
+            observation = getattr(self.account_turn, "resume_measurement", None)
         self.account_turn.deleteLater()
         self.account_turn = None
         self._state("ready")
-        self._done(text, metrics, cancelled)
+        self._done(text, metrics, cancelled, observation=observation)
 
-    def _done(self, text, metrics, cancelled):
+    def _done(self, text, metrics, cancelled, *, observation=None):
         if self.json_reply:
             metrics["json_status"] = "cancelled" if cancelled else json_reply_status(text, metrics["hit_token_limit"])
         self.runtime = {k: v for k, v in metrics.items() if k != "reasoning_summary"}
         self.event.emit({"type": "done", "id": self.serial, "text": text, "thinking": "", "metrics": metrics,
+                         **({"_before_sleep": observation} if observation else {}),
                          "insights": {}, "tool_calls": [], "assistant_message": {"role": "assistant", "content": text},
                          "cancelled": cancelled})
 

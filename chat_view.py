@@ -18,13 +18,17 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QTimer, QSize, QUrl, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLayout, QPlainTextEdit, QPushButton, QSizePolicy, QScrollArea, QSpinBox, QSplitter, QSplitterHandle, QTableWidget,
     QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget, QApplication, QFileDialog, QMessageBox,
 )
 
 from session_transcript import LocalTranscript
-from history_context import fit_history, include_receipts
+from history_context import fit_history, include_receipts, message_bytes
+import context_growth
+from persistent_status import PersistentStatus
+from turn_activity import TurnActivity, chat_tasks
+from turn_wait import TurnWaits, offer_chat_wait, receive_chat_wait, wait_task
 from harness_context import DEFAULT_CAP, DEFAULT_CONTEXT
 from harness_dispatch import chat_context
 from tab_requests import requested_file_tab
@@ -62,10 +66,10 @@ from swarm_chat_widgets import SwarmIconButton, swarm_icon
 from chat_documents import DOCUMENT_FORMATS, browser_page_prompt, retrieve_sources, source_prompt
 from document_panel import DocumentPanel
 from device_access import prepare_device, device_receipt
-from device_tools import CONTEXT_TOOL_NAMES, DEVICE_NAMES, named_device_request, note_request_schema
+from device_tools import CONTEXT_TOOL_NAMES, DEVICE_NAMES, direct_curl_request, named_device_request, note_request_schema
 from access_catalog import AUTO_RESEARCH, RESEARCH_OPTION, chat_access_instructions, local_options, registry_options
 from ai_tools import FULL_ACCESS_TOOLS, agent_command_context, CHAT_SKILL_TOOLS, TOOL_NAMES, TOOL_TITLES, ToolRegistry, normalize_tool_runs
-from session_activity import activity_store
+from session_activity import activity_store, command_view
 from search_tools import SEARCH_TOOL_NAMES, _source_url, requested_web_query
 from ai_tools_view import ToolRunner, ToolsPanel
 from harness_view import HarnessPanel, LocalOperator
@@ -78,6 +82,7 @@ from reply_branch import branch_chat, branch_title, can_branch
 from reply_actions import ReplyActions
 from model_settings import MAX_CONTEXT, MAX_REPLY_TOKENS, MIN_CONTEXT, normalize_profile, conversation_messages
 from glass_theme import GlassFrame, GlassHeader, scaled_px, surface_colors, theme
+from reply_markup import LiveBlocks, reply_blocks
 from popup_widgets import GlassChoiceBox, GlassMenu
 from inspector_drawer import InspectorSplitter, InspectorDrawer
 from motion_widgets import GlassTabWidget, PageReveal
@@ -386,6 +391,7 @@ class ChatPage(QWidget):
         self.file_picker = None
         self.profile = normalize_profile({"context": DEFAULT_CONTEXT, "max_new_tokens": DEFAULT_CAP})
         self.last_profile = {}
+        self.training_active = False
         self.external_busy = False
         self.native_swarm_busy = False
         self.previous_session = None
@@ -601,6 +607,14 @@ class ChatPage(QWidget):
         self.api_client.account_command_requested.connect(self.account_commands.model_request)
         self.api_client.account_tool_requested.connect(self.account_commands.request_tool)
         self.questions = ChatQuestions(self, review_layout)
+        self.waits = TurnWaits(self)
+        self.turn_activity = TurnActivity(self.waits, lambda: chat_tasks(self))
+        chat.addWidget(self.turn_activity)
+        self.tool_runner.busy_changed.connect(self.turn_activity.refresh)
+        self.api_client.progress.connect(self._model_progress)
+        self.harness.action_started.connect(self.turn_activity.refresh)
+        self.persistent_status = PersistentStatus()
+        chat.addWidget(self.persistent_status, 0, Qt.AlignHCenter)
         composer_group = self.composer_group = GlassFrame()
         composer_group.setObjectName("ComposerGroup")
         compose = QVBoxLayout(composer_group)
@@ -648,10 +662,11 @@ class ChatPage(QWidget):
         self.browser_chip.clicked.connect(lambda: self.set_browser_attachment(None))
         self.browser_chip.hide()
         compose.addWidget(self.browser_chip, 0, Qt.AlignLeft)
-        options = QHBoxLayout()
-        options.setSpacing(8)
+        budget_rows = QGridLayout()
+        budget_rows.setHorizontalSpacing(12)
+        budget_rows.setColumnStretch(3, 1)
         context_label = label("Context", "SmallMuted")
-        options.addWidget(context_label)
+        budget_rows.addWidget(context_label, 0, 0)
         self.context = QSpinBox()
         self.context.setAccessibleName("Context token budget")
         context_label.setBuddy(self.context)
@@ -663,21 +678,29 @@ class ChatPage(QWidget):
         self.context.setMinimumWidth(88)
         self.context.setMaximumWidth(120)
         self.context.setToolTip("Type an exact token budget for instructions, history, new input and reply. A change reloads the local worker on your next request.")
-        options.addWidget(self.context)
+        budget_rows.addWidget(self.context, 0, 1)
+        from appearance_controls import MotionSwitch
+        self.auto_context = MotionSwitch("Auto-Update Context")
+        self.auto_context.setToolTip(
+            "Grow the context as this local model’s conversation fills up, within model and memory limits. "
+            "Applies to Chat and Swarm. Turn off to keep a fixed window.")
+        self.auto_context.clicked.connect(self._save_auto_context)
+        self.auto_context.hide()
+        budget_rows.addWidget(self.auto_context, 0, 2)
         reply_label = label("Reply cap", "SmallMuted")
-        options.addWidget(reply_label)
+        budget_rows.addWidget(reply_label, 1, 0)
         self.reply_cap = QSpinBox()
         self.reply_cap.setAccessibleName("Reply token cap")
         reply_label.setBuddy(self.reply_cap)
         self.reply_cap.setRange(1, MAX_REPLY_TOKENS)
         self.reply_cap.setValue(self.profile['max_new_tokens'])
         self.reply_cap.setSingleStep(64)
-        self.reply_cap.setMinimumWidth(76)
-        self.reply_cap.setMaximumWidth(100)
+        self.reply_cap.setMinimumWidth(88)
+        self.reply_cap.setMaximumWidth(120)
         self.reply_cap.setToolTip("Maximum generated tokens including reasoning. Account and CLI connections receive a length hint.")
         self.context.valueChanged.connect(self.update_context_budget)
         self.update_context_budget()
-        options.addWidget(self.reply_cap)
+        budget_rows.addWidget(self.reply_cap, 1, 1)
         self.context_note = label("", "SmallMuted", True)
         self.context_controls = ChatControls(self.profile, self)
         self.temperature = self.context_controls.controls["temperature"]
@@ -725,13 +748,13 @@ class ChatPage(QWidget):
         self.settings_button.setObjectName("Quiet")
         self.settings_button.setToolTip("Change history, sampling and instructions for this chat.")
         self.settings_button.clicked.connect(self.show_context_controls)
-        self.thinking_enabled = QCheckBox("Thinking")
+        self.thinking_enabled = MotionSwitch("Thinking")
         self.thinking_enabled.setChecked(True)
         self.thinking_enabled.setEnabled(False)
         self.thinking_enabled.setToolTip("Enabled for models that provide a dedicated thinking stream.")
         self.thinking_enabled.toggled.connect(self.update_context_budget)
-        options.addWidget(self.thinking_enabled)
-        self.context_controls.add_budgets(options, self.context_note)
+        budget_rows.addWidget(self.thinking_enabled, 1, 2)
+        self.context_controls.add_budgets(budget_rows, self.context_note)
         extras.addWidget(self.harness.mode)
         extras.addWidget(self.account_commands.button)
         extras.addWidget(self.settings_button)
@@ -1499,6 +1522,8 @@ class ChatPage(QWidget):
         workers = (self.pending or {}).get("_workers")
         if workers:
             workers.cancel()
+        self.turn_activity.clear_progress()
+        self.waits.clear()
         self.questions.clear()
         if self._tab_review is not None:
             self._tab_review.blockSignals(True)
@@ -1705,6 +1730,12 @@ class ChatPage(QWidget):
             if function["name"] not in SKILL_ACTIONS:
                 self.harness.begin_tool(function["name"], {} if function["name"] in DEVICE_NAMES else function["arguments"])
             context = {**pending["tool_context"], "live_weights_available": self.local_client.state == "ready"}
+            if function["name"] == "queue_status" and getattr(self, "lab_context_provider", None):
+                # The turn may have been asleep since it took its initial snapshot.
+                # Refresh only these observations. Retain the original grants and paths.
+                fresh = self.lab_context_provider()
+                for key in ("queue", "training_status"):
+                    context[key] = fresh.get(key)
             if function["name"] in FULL_ACCESS_TOOLS:
                 if not self._current_tool_grant(function["name"], pending):
                     self.on_error("The tool permission or local conversation changed.")
@@ -1730,7 +1761,6 @@ class ChatPage(QWidget):
                 self.on_error("The tool runner is already busy.")
         else:
             settings = pending["profile"]
-            budget = 2 * (settings["context"] - settings["max_new_tokens"])
             self.partial = ""
             transport, tools = pending["transport"], pending["tools"]
             if pending.get("_device_action") in ("put", "request_admin"):
@@ -1771,6 +1801,9 @@ class ChatPage(QWidget):
                 tools = []
             # Re-evaluate history after the receipt. Keep the entire active
             # exchange together before considering truncation of command output.
+            if not pending.get("benchmark"):
+                pending["context"] = self._grow_context(settings, transport, tool_catalog_bytes(tools) + 900)
+            budget = 2 * (settings["context"] - settings["max_new_tokens"])
             fit_history(transport, pending["prompt"], pending.setdefault("history_stats", {}),
                         budget - tool_catalog_bytes(tools) - 900,
                         compact=settings["context_overflow"] == "drop_oldest")
@@ -1784,6 +1817,7 @@ class ChatPage(QWidget):
                 self.on_error("The response could not resume after running tools.")
 
     def on_tool_result(self, run, approved=False):
+        receipt = command_view(run)
         capture = (self.pending or {}).get("_capture")
         if capture:
             state = (run.get("result") or {}).get("status")
@@ -1799,7 +1833,10 @@ class ChatPage(QWidget):
             private_result = run["result"]
             run = {**run, "result": {"status": private_result.get("status", "unavailable")}}
         activity_store().chat(run, "Chat model")
-        if not self.tool_active or not self.pending:
+        # A wait or clarification keeps the Chat turn active. Account tools
+        # still answer through the in-flight RPC on this same runner. Starting
+        # a second local tool round here races the provider's final answer.
+        if not self.tool_active or not self.pending or self.account_commands.owns_tool_result(run):
             return
         if not approved and not run.get("error") and (run.get("result") or {}).get("status") == "requires_live_weights":
             self.route_weight_tool(run, lambda outcome: self.on_tool_result(outcome, approved=True))
@@ -1845,6 +1882,8 @@ class ChatPage(QWidget):
         except ValueError as error:
             self.on_error(str(error))
             return
+        if receipt:
+            pending.setdefault("_command_views", {})[len(pending["tool_runs"])-1] = receipt
         self.tools_panel.record_run(run)
         self.harness.record_run(run)
         content = {"error": run["error"]} if run.get("error") else private_result or run["result"]
@@ -2113,11 +2152,13 @@ class ChatPage(QWidget):
 
     def answer_html(self, text, sources, index, web=()):
         colors = surface_colors(self.transcript)
+        def layout(body, inline):
+            return reply_blocks(body, inline, zoom=theme().zoom_percent)
         if "**Sources**" in text:
             from agent_research import inline_sources
-            paragraphs = inline_sources(text, colors["accent"])
+            paragraphs = inline_sources(text, colors["accent"], layout=layout)
             if paragraphs:
-                return "\n\n".join(paragraphs)
+                return paragraphs
         links = {source["id"]: "source" for source in sources}
         links.update({source["id"]: "websource" for source in web})
         def citations(value):
@@ -2125,7 +2166,7 @@ class ChatPage(QWidget):
             return re.sub(r"\[([SW]\d+)\]", lambda match: (
                 f"<a style='color:{colors['accent']}' href='{links[match[1]]}:{index}:{match[1]}'>[{match[1]}]</a>"
                 if match[1] in links else match[0]), escaped)
-        return linked_text(text, colors["accent"], plain=citations)
+        return layout(text, lambda part: linked_text(part, colors["accent"], plain=citations))
 
     def web_source_links(self, web, index):
         if not web:
@@ -2292,6 +2333,7 @@ class ChatPage(QWidget):
         if old != new and new not in self.model_sessions:
             self.active_session_id = str(next(self._session_ids))
         self.tag = dict(tag)
+        self.external_busy = self._training_blocks_chat()
         self.account_commands.refresh_grant()
         if old != new:
             self.harness.reset_full_access()
@@ -2315,6 +2357,10 @@ class ChatPage(QWidget):
                 if scope[0] == new and scope != new_scope:
                     self._parked_access.pop(sid, None)
         payload = self._model_details
+        eligible = self.uses_local_inference()
+        self.auto_context.setVisible(eligible)
+        self.auto_context.setChecked(eligible and context_growth.enabled(
+            *self._context_route(), parameters=model_specs(payload).get("parameters")))
         if self.browser_attachment and not self.browser_can_share():
             self.set_browser_attachment(None)
         caps = payload.get("capabilities", tag.get("capabilities", []))
@@ -2406,8 +2452,10 @@ class ChatPage(QWidget):
         self.live_model_changed.emit()
 
     def update_controls(self):
+        self.turn_activity.refresh()
         local = self.tag.get("backend") == "local"
         busy = self.busy
+        self._update_persistent_status()
         if self.desktop:
             self.chat_bubble.set_activity("Working" if busy else "", busy, not self.harness.review.isHidden())
         # Give the review room until the user decides. They can draft the next
@@ -2418,8 +2466,9 @@ class ChatPage(QWidget):
         self.model_controls.setEnabled(not busy and not self.external_busy and not self.swarm_blocks_generation)
         self.harness.mode.setVisible(not api)
         self.harness.setVisible(not api and (self.harness.mode.currentData() is True or self.harness.busy))
-        self.composer_group.setVisible(self.harness.review.isHidden() and not self.diagnostics.busy
-                                       and not self.account_commands.busy and not self.local_operator.busy)
+        reviewing = (self.account_commands.card is not None or self.account_commands.fixed.review is not None
+                     or self.diagnostics.review is not None or self.local_operator.card is not None)
+        self.composer_group.setVisible(self.harness.review.isHidden() and not reviewing)
         self.document_panel.set_busy(busy or self.external_busy)
         # Lab tools inspect data or prepare explicit approvals; keep monitoring
         # and pause/cancel requests available while another GPU workflow runs.
@@ -2503,7 +2552,7 @@ class ChatPage(QWidget):
         self.retry_reply_action.setEnabled(bool(self.turns) and not self.swarm_blocks_generation)
         self.edit_prompt_action.setToolTip("Edit a prior prompt; Undo restores the full conversation and draft.")
         self.retry_reply_action.setToolTip("Retry a prior prompt with its original images and source passages.")
-        for control in (self.context, self.reply_cap):
+        for control in (self.context, self.reply_cap, self.auto_context):
             control.setEnabled(not busy)
         samples_locally = not api or self.tag["api_profile"]["provider"] == "llamacpp"
         self.temperature.setEnabled(not busy and samples_locally)
@@ -2536,6 +2585,8 @@ class ChatPage(QWidget):
             prompt, result = visible_text(prompt), visible_text(result)
         measured = label in ("Terminal", "Local Hardware") and not local_only
         self.turns.append({"user": prompt, "assistant": result, "label": label, "history": measured})
+        if label == "Terminal" and measured and (view := command_view(self.diagnostics.last_run)):
+            self.turns[-1]["_command_views"] = {-1: view}
         if measured:
             self.messages.extend(({"role": "user", "content": prompt}, {"role": "assistant", "content": result}))
         self.last_reply = result
@@ -2582,6 +2633,36 @@ class ChatPage(QWidget):
         return normalize_profile({**self.profile, **self.context_controls.values(), "context": self.context.value(),
                                   "max_new_tokens": self.reply_cap.value(), "thinking": self.thinking_enabled.isChecked()})
 
+    def _context_route(self):
+        return (self.tag.get("name", ""), self.tag.get("path", ""), self.ollama_client.endpoint)
+
+    def _save_auto_context(self, checked):
+        if self.uses_local_inference():
+            context_growth.save_choice(checked, *self._context_route())
+
+    def _grow_context(self, profile, messages, extra=0):
+        current = profile["context"]
+        if not self.auto_context.isChecked() or not self.uses_local_inference():
+            return current
+        native = self.client is self.local_client
+        runtime = self.local_client.runtime if native else getattr(
+            self, "context_runtime", lambda name: None)(self.tag["name"])
+        if native and runtime.get("weights_modified", runtime.get("revision")):
+            return current  # Expanding would unload live edits.
+        size = message_bytes(messages) + extra
+        if size <= 2 * (current - profile["max_new_tokens"] - 128):
+            return current
+        from swarm_memory import snapshot
+        data = getattr(self, "context_hardware", lambda: {})()
+        model = {**self.tag, **self._model_details, "runtime": runtime}
+        memory = snapshot(data, model=model, local_path=self.tag.get("path", ""))
+        ceiling = min(self.context.maximum(), memory.context_limit or 16384)
+        grown = context_growth.grow(current, size, profile["max_new_tokens"], ceiling, memory, native=native)
+        if grown > current:
+            self.context.setValue(grown)
+            profile["context"] = self.context.value()
+        return profile["context"]
+
     def update_context_budget(self, *_):
         if self.reply_cap.value() >= self.context.value():
             # Reducing the window must not leave one token for the entire prompt.
@@ -2611,6 +2692,10 @@ class ChatPage(QWidget):
         # The epoch changes on account or credential replacement. Keep the
         # actual account reference and credentials out of turns and snapshots.
         return self.active_session_id, self._access_scope()[:3], self._destination_epoch()
+
+    def _sleep_scope(self):
+        return (self._quote_scope(), self.account_commands.mode, frozenset(self.account_commands.allowed_tools),
+                self.harness.mode.currentData(), frozenset(self.harness.allowed_tools))
 
     def _selection_changed(self):
         self._selection_scope = self._quote_scope() if self.reply_selection.text() else None
@@ -2816,7 +2901,7 @@ class ChatPage(QWidget):
 
         # Rebuild from the conversation, not a tool transcript or the offer.
         # Evidence receives no device privileges, even for a signed-in account.
-        pending.update(research_sources=(), research=True, allow_question=False, profile=profile,
+        pending.update(research_sources=(), research=True, allow_question=False, allow_sleep=False, profile=profile,
                        account_access_mode=None, account_tool_names=frozenset(), account_manual=False,
                        account_command_access=False, tools=[], tool_queue=[], tool_context={},
                        transport=conversation_messages(self.messages, pending["prompt"], profile))
@@ -2930,6 +3015,10 @@ class ChatPage(QWidget):
             return
         if (account and not excerpt and not standalone and not page and not self.attachments
                 and self.account_commands.handle(prompt)):
+            return
+        if (account and not excerpt and not standalone and not page and not self.attachments
+                and not self.document_panel.has_selection and not self.draft_sources
+                and profile["response_format"] == "text" and self.chat_browser.account_scroll(prompt)):
             return
         effective_prompt = prompt
         api = self.tag.get("backend") == "api"
@@ -3068,7 +3157,13 @@ class ChatPage(QWidget):
                          or (browser_task(prompt) and not read_site) or direct_tab_request(prompt))):
             research_scope = self._research_scope()
             research_sources = model_sources(prompt, research_scope[-1], separate_papers=self.external_session)
-        messages = conversation_messages([] if standalone else self.messages, with_passage(effective_prompt, excerpt), profile)
+        # A literal single-URL fetch is self-contained. Keep the model's tool
+        # turn independent of previous pages, including their untrusted text.
+        # Comparisons and other conversational requests retain normal history.
+        direct_fetch = (local_request and requested == "curl" and self.harness.full_access
+                        and direct_curl_request(prompt) is not None)
+        history = [] if standalone or direct_fetch else self.messages
+        messages = conversation_messages(history, with_passage(effective_prompt, excerpt), profile)
         if followup and len(messages) >= 3 and messages[-3].get("role") == "user" and messages[-3]["content"] == effective_prompt:
             # An obsolete assistant refusal can contain example commands and paths.
             del messages[-3:-1]
@@ -3219,10 +3314,17 @@ class ChatPage(QWidget):
             if (not api and profile["context"] - profile["max_new_tokens"] < 8192
                     and self.harness.full_access and tools):
                 tools = small_context_tools(tools)
+            allow_sleep = (allow_question and not (benchmark or excerpt or direct_fetch or clock_demo)
+                           and (wait_task(prompt) or self.waits.has_jobs())
+                           and offer_chat_wait(messages, tools, native=(
+                               self.client is self.ollama_client and self.native_tools_supported)))
             tool_bytes = tool_catalog_bytes(tools)
             history_stats = {"available_turns": len(self.messages) // 2}
-            if not (excerpt or standalone or browser_plan or followup or self.external_session) and self.uses_local_inference():
+            if not (excerpt or standalone or direct_fetch or browser_plan or followup or self.external_session) and self.uses_local_inference():
                 include_receipts(messages, self.turns, prompt)
+            if not benchmark:
+                extra = len(source_prompt("", sources).encode("utf-8")) if sources else 2048 if documents or page else 0
+                self._grow_context(profile, messages, tool_bytes + 900 + extra)
             # Leave headroom for the runtime instructions and current evidence.
             history_budget = 2 * (profile["context"] - profile["max_new_tokens"]) - tool_bytes - 900
             if sources:
@@ -3289,9 +3391,11 @@ class ChatPage(QWidget):
         self.pending = {"prompt": prompt, "benchmark": benchmark, "model": self.tag.get("name"),
                         "clock_demo": clock_demo, "selected_excerpt": excerpt, "_quote_identity": self._selection_scope if excerpt else None,
                         "model_options": self.model_controls.options(),
+                        "_turn_profile": self.model_controls.turn_profile(),
                         "response_verbosity": self.model_controls.response_verbosity(),
                         "research_sources": research_sources, "_research_scope": research_scope,
-                        "allow_question": allow_question,
+                        "allow_question": allow_question, "allow_sleep": allow_sleep,
+                        "_sleep_scope": self._sleep_scope() if allow_sleep else None,
                         "account_command_access": account_command_access,
                         "account_access_mode": account_mode,
                         "account_manual": account_mode == "full" and "operator" in self.account_commands.allowed_tools,
@@ -3598,7 +3702,13 @@ class ChatPage(QWidget):
         self.begin_tool_calls({"tool_calls": calls, "assistant_message": {"role": "assistant", "content": "", "tool_calls": calls}})
         return True
 
+    def _model_progress(self, text):
+        if self.client is self.api_client and self.pending and not self._stopping:
+            self.turn_activity.progress("Chat", text)
+
     def on_event(self, event):
+        if event["type"] in ("delta", "done"):
+            self.turn_activity.clear_progress()
         proposal = (self.pending or {}).get("_device_proposal")
         if proposal:
             if event["type"] in ("delta", "thinking_delta"):
@@ -3717,7 +3827,7 @@ class ChatPage(QWidget):
             if pending and pending.get("_browser_plan") and not event.get("cancelled"):
                 self.chat_browser.selection(pending, event)
                 return
-            if self.questions.receive(event):
+            if receive_chat_wait(self, event) or self.questions.receive(event):
                 return
             if (pending and not event.get("cancelled") and not event.get("tool_calls")
                     and any(tag in event.get("text", "") for tag in ("<tool_call>", "<dren_tool_call>"))
@@ -3974,6 +4084,8 @@ class ChatPage(QWidget):
         capture = (self.pending or {}).get("_capture")
         if capture:
             capture.failure(message)
+        self.turn_activity.clear_progress()
+        self.waits.clear()
         self.questions.clear()
         if self.account_commands.provider_token:
             self.account_commands.close()
@@ -4014,9 +4126,18 @@ class ChatPage(QWidget):
         self.update_controls()
         self.runtime_changed.emit()
 
+    def _training_blocks_chat(self):
+        # Only known, hosted APIs have a compute path independent of the
+        # workstation. A custom endpoint or CLI may still use the local GPU.
+        from api_controls import PROVIDERS
+        provider = (self.tag.get("api_profile") or {}).get("provider")
+        return self.training_active and not (self.tag.get("backend") == "api"
+                                             and (provider in ("chatgpt", "openai") or provider in PROVIDERS))
+
     def set_external_busy(self, busy, reason="Training is active"):
-        self.external_busy = busy
-        if busy:
+        self.training_active = busy
+        self.external_busy = self._training_blocks_chat()
+        if self.external_busy:
             self.status.setText(reason + ". Chat becomes available when it finishes.")
         else:
             self.on_state(self.client.state)
@@ -4094,16 +4215,26 @@ class ChatPage(QWidget):
             self._inspector_thinking = text
         scroll.setValue(scroll.maximum() if follow else position)
 
+    def _update_persistent_status(self):
+        request = self.pending or {}
+        persistent = request.get("model_options", {}).get("openai_effort") == "persistent"
+        self.persistent_status.set_turn(request.get("started_at") if persistent else None,
+                                        waiting=self.questions.waiting or bool(self.waits.active))
+
     def pending_stream_status(self):
+        if self.waits.active or not self.turn_activity.line.isHidden():
+            return "\u200b"  # The live strip carries the current action.
+        if (self.pending or {}).get("sleep_returns") and not self.partial:
+            return "Resuming…"
         if any(row["status"] == "running" for row in (self.pending or {}).get("delegations", ())):
-            return "Working…"
+            return "Waiting for the delegated work…"
         if self.research_job.busy:
             return "Reading public sources…"
         if self.questions.waiting:
             return "Waiting for your answer…"
         if self.account_commands.provider_token:
             if self.account_commands.tool_name:
-                return "Running " + self.account_commands.question + "…"
+                return "\u200b"
             if self.account_commands.output:
                 return "Waiting for you to share or keep the device check."
             if self.account_commands.fixed.runner:
@@ -4117,6 +4248,8 @@ class ChatPage(QWidget):
                     self._model_details.get("native_thinking_mode") or self.tag.get("native_thinking_mode")) == "required":
                 return "Waiting for the answer with thinking hidden…"
             return "Waiting for the answer with thinking off…"
+        if self.persistent_status.started is not None:
+            return "\u200b"  # Keep the stream anchor without a second clock.
         start = (self.pending or {}).get("started_at")
         if start is not None and (elapsed := monotonic() - start) >= 1:
             return "Working for " + elapsed_label(elapsed)
@@ -4179,8 +4312,8 @@ class ChatPage(QWidget):
         # The text backend normally streams thinking before the answer. Append only
         # the new suffix. A toggle, round reset or interleaved field rewrites this turn’s tail.
         same_layout = self._stream_layout == layout
-        if same_layout and self._stream_thought == visible_thought and self.partial.startswith(self._stream_text):
-            cursor.insertText(self.partial[len(self._stream_text):], self._stream_format)
+        if same_layout and self.partial and self._stream_thought == visible_thought and self.partial.startswith(self._stream_text):
+            self._stream_blocks.write(cursor, self.partial[len(self._stream_text):])
         elif same_layout and not self.partial and visible_thought.startswith(self._stream_thought):
             cursor.insertText(visible_thought[len(self._stream_thought):], self._thought_format)
         else:
@@ -4193,7 +4326,8 @@ class ChatPage(QWidget):
                 if self.partial:
                     cursor.insertText("\u2028\u2028", self._stream_format)
             if self.partial:
-                cursor.insertText(self.partial, self._stream_format)
+                self._stream_blocks = LiveBlocks(self._stream_format, theme().zoom_percent, newline="\u2028")
+                self._stream_blocks.write(cursor, self.partial)
             elif not thinking:
                 cursor.insertText(self.pending_stream_status(), self._stream_format)
             self._highlight_model_status()
@@ -4204,7 +4338,7 @@ class ChatPage(QWidget):
 
     def _activity_html(self, turn, index, color):
         expanded = turn is self._expanded_activity_turn or turn is self._expanded_thinking_turn
-        return activity_html(turn, index, color, expanded)
+        return activity_html(turn, index, color, expanded, waiting=bool(self.waits.active))
 
     def _prompt_html(self, turn, anchor, colors):
         prompt = turn.get("user", turn.get("prompt", ""))
@@ -4234,7 +4368,9 @@ class ChatPage(QWidget):
         if old_cursor.hasSelection() and (preserve_selection or (
                 (same_stream or settled_stream) and old_cursor.selectionEnd() <= self._stream_start)):
             selection = (old_cursor.anchor(), old_cursor.position())
-        if self.pending and self.pending.get("started_at") is not None:
+        self._update_persistent_status()
+        if (self.pending and self.pending.get("started_at") is not None
+                and self.persistent_status.started is None):
             if not self._work_clock.isActive():
                 self._work_clock.start()
         else:
@@ -4267,12 +4403,12 @@ class ChatPage(QWidget):
             web = web_sources(turn.get("tool_runs", [])).values()
             answer = turn["assistant"] or ("No final answer returned; adjust the token budget and resend." if turn["label"] in ("Token limit", "No final answer") else "")
             if turn.get("_site_excerpt") and not turn["assistant"]:
-                rendered = "The model reached its reply limit.\n\n" + html.escape(turn["_site_excerpt"])
+                rendered = "<pre>The model reached its reply limit.\n\n" + html.escape(turn["_site_excerpt"]) + "</pre>"
             else:
                 rendered = self.answer_html(answer, turn.get("sources", []), index, web)
             parts += [self._prompt_html(turn, f"turn-{index}", colors),
                       f"<h4 style='color:{colors['secondary']}'>"+html.escape(turn["label"])+"</h4>"
-                      + self._activity_html(turn, index, colors["muted"]) + "<pre style='margin-bottom:6px'>" + rendered + "</pre>"
+                      + self._activity_html(turn, index, colors["muted"]) + rendered
                       + (f"<p style='color:{colors['muted']}'>" + html.escape(str(turn["error"])) + "<br>Use Retry to send again.</p>" if turn.get("error") else "")
                       + self.source_links(turn.get("sources", []), index) + self.web_source_links(web, index)
                       + reply_speed_footer(turn, colors["muted"], index)]
@@ -4398,7 +4534,8 @@ class ChatPage(QWidget):
                 "draft": self.prompt.toPlainText(), "draft_attachments": self.attachments,
                 "model_path": self.model_identity(),
                 "turns": [{k: v for k, v in turn.items() if k not in ("_browser_page", "selected_excerpt", "_quote_identity",
-                                                                           "reasoning_summary", "account_activity", "research_activity", "_site_excerpt")}
+                                                                           "reasoning_summary", "account_activity", "research_activity", "_site_excerpt",
+                                                                           "_command_views", "_turn_profile")}
                           for turn in self.turns],
                 "thinking": self.current_thinking,
                 "thinking_source": ("native.thinking" if self.tag.get("backend") == "local" else "ollama.message.thinking") if self.current_thinking else None,
@@ -4410,6 +4547,8 @@ class ChatPage(QWidget):
         if workers:
             workers.cancel()
         self._parked_access.clear()
+        self.turn_activity.clear_progress()
+        self.waits.clear()
         self.questions.clear()
         self.reply_actions.stop()
         if self.session_history:

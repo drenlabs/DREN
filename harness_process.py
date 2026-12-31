@@ -304,6 +304,8 @@ def _run_approved(request, root, stop, on_output):
             process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        env=_clean_environment(), cwd="/", shell=False, close_fds=True,
                                        pass_fds=(root_fd,), start_new_session=True)
+            if callable(getattr(on_output, "started", None)):
+                on_output.started(argv)
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
             os.set_blocking(process.stdout.fileno(), False)
             with selectors.DefaultSelector() as selector:
@@ -534,6 +536,8 @@ def _run_host(request, stop, on_output, *, agent=False):
             job = _windows_job(process)
             process.stdin.write(b"Y")
             process.stdin.close()
+        if callable(getattr(on_output, "started", None)):
+            on_output.started(request["argv"])
         reader = threading.Thread(target=_host_output, args=(process.stdout, messages, finished), daemon=True)
         reader.start()
         eof = False

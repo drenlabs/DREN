@@ -5,17 +5,17 @@ import json
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget, QWidgetAction
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QLabel, QPushButton, QWidget, QWidgetAction
 
 import api_controls
 from harness_context import LEVELS
 from codex_account import CODEX_EFFORTS, CODEX_SERVICE_TIERS, _model_options
-from effort_slider import EffortSlider, ModelSummaryButton
+from effort_slider import EffortSlider
 from chat_controls import ComposerModelButton
 from glass_theme import scaled_px, theme
-from popup_widgets import GlassMenu, _sample_backdrop
+from popup_widgets import GlassMenu, GlassReveal
 
 
 _LABELS = {"none": "Off", "xhigh": "Extra high", "max": "Max", "default": "Standard",
@@ -124,10 +124,10 @@ def _icon(kind, color):
         elif kind == "reset":
             painter.drawArc(QRectF(2.6, 2.6, 12.8, 12.8), 158*16, -320*16)
             painter.drawPolyline([QPointF(2.6, 3), QPointF(2.6, 7), QPointF(6.6, 7)])
-        elif kind == "more":
-            painter.drawPolyline([QPointF(7, 4), QPointF(12, 9), QPointF(7, 14)])
-        elif kind == "chevron":
-            painter.drawPolyline([QPointF(4, 7), QPointF(9, 12), QPointF(14, 7)])
+        elif kind == "models":
+            painter.drawPolygon([QPointF(9, 2), QPointF(16, 5.5), QPointF(9, 9), QPointF(2, 5.5)])
+            for y in (9, 12.5):
+                painter.drawPolyline([QPointF(2, y), QPointF(9, y+3.5), QPointF(16, y)])
         else:
             path = QPainterPath(QPointF(9, 9))
             path.cubicTo(4, 1, -1, 7, 2, 11)
@@ -139,8 +139,8 @@ def _icon(kind, color):
 
 
 class _OptionsMenu(GlassMenu):
-    """Start with a single rail. Reveal model-specific controls on demand."""
-    slider = persistent_button = None
+    """One anchored panel for the controls available on the current model."""
+    slider = persistent_button = _swap = None
 
     def _heading(self, card, px, y, text):
         """Align the two decisions and their live values on the same margins."""
@@ -164,8 +164,8 @@ class _OptionsMenu(GlassMenu):
         self.addAction(action)
         return action, card
 
-    def _tool(self, card, px, x, y, label, button_type=QPushButton):
-        button = button_type(card)
+    def _tool(self, card, px, x, y, label):
+        button = QPushButton(card)
         button.setGeometry(x, y, px(30), px(30))
         button.setIconSize(QSize(px(17), px(17)))
         button.setAccessibleName(label)
@@ -175,26 +175,26 @@ class _OptionsMenu(GlassMenu):
         button.installEventFilter(self)
         return button
 
-    def _model_row(self, card, px, name, owner):
-        # A shared footer keeps the disclosure at the same screen position.
-        width = card.width()
+    def _model_row(self, width, px, name, owner, hint):
+        _, card = self._panel(width)
+        card.setFixedHeight(px(40))
         y = px(5)
-        self.speed_button = self._tool(card, px, px(1), y, "Speed")
+        self.speed_button = self._tool(card, px, px(4), y, "Speed")
+        self.speed_button.setVisible(bool(self.speed_options and self.style_slider))
         self.speed_button.setCheckable(True)
         self.speed_button.clicked.connect(self.toggle_speed)
-        reset_x = px(33 if self.speed_actions else 1)
-        self.reset_button = self._tool(card, px, reset_x, y, "Use defaults")
+        self.reset_button = self._tool(card, px, width - px(34), y, "Use defaults")
         self.reset_button.setIcon(_icon("reset", theme().colors["muted"]))
         self.reset_button.clicked.connect(lambda: owner._select(None, None))
-        start = reset_x + px(33)
+        start = px(38) if self.speed_options and self.style_slider else px(4)
         button = self.model_button = self._tool(card, px, start, y, "Choose model, " + name)
         button.setObjectName("ModelName")
-        button.setFixedWidth(width - start - px(34))
-        button.setLayoutDirection(Qt.RightToLeft)
-        button.setIcon(_icon("more", theme().colors["muted"]))
-        button.setIconSize(QSize(px(14), px(14)))
-        self._model_text(button, name, px(28))
-        button.setToolTip(name)
+        button.setFixedWidth(width - start - px(38))
+        button.setIcon(_icon("models", theme().colors["muted"]))
+        button.setIconSize(QSize(px(16), px(16)))
+        self._model_text(button, name, px(32))
+        button.setToolTip("Switch or add a model\n" + name + ("\n" + hint if hint else ""))
+        button.setAccessibleDescription(hint)
         button.clicked.connect(self.open_picker)
 
     @staticmethod
@@ -205,10 +205,10 @@ class _OptionsMenu(GlassMenu):
 
     def build(self, owner, name, field, choices, speeds):
         self.clear()
-        self.slider = self.persistent_button = self.summary_button = None
+        self.slider = self.persistent_button = self.rail_action = None
         self.style_slider = self.style_action = None
-        self.speed_actions = []
-        self.speed_warning = None
+        self.speed_options = {}
+        self.speed_warning = self._swap = None
         self.field = field
         self.speed_field = owner.speed_field
         scale = min(120, theme().zoom_percent)
@@ -220,12 +220,11 @@ class _OptionsMenu(GlassMenu):
         levels = tuple(v for v in choices if v != "persistent" or not persistent)
         use_rail = len(levels) > 1 or (persistent and bool(levels))
         width = px(276)
-        if speeds:
-            self._add_speeds(owner, speeds)
 
         self.effort_label = None
+        hint = ""
         if field or speeds:
-            _, detail = self._panel(width)
+            self.rail_action, detail = self._panel(width)
             title = "Thinking" if field == _LOCAL and levels == ("off", "on") else "Reasoning" if field else "Speed"
             _, self.effort_label = self._heading(detail, px, px(5), title)
             detail.setFixedHeight(px(32 if persistent else 27))
@@ -240,25 +239,12 @@ class _OptionsMenu(GlassMenu):
                 for value in levels:
                     self.add_choice(owner, field, value)
 
-        if owner._answer_detail_enabled:
-            self._add_answer_detail(owner, width, px)
-
-        # Grow away from the composer, keeping the disclosure under the pointer.
-        self.detail_actions = [a for a in self.actions()
-                               if a not in self.speed_actions and a is not self.speed_warning]
-        self.rail_action, rail = self._panel(width)
-        rail.setFixedHeight(px(40))
-        self.details_button = self._tool(rail, px, width - px(32), px(5), "Model settings")
-        self.details_button.setCheckable(True)
-        self.details_button.clicked.connect(self.toggle_details)
-        self._model_row(rail, px, name, owner)
         if use_rail:
             slider = self.slider = EffortSlider(levels, tuple(map(_label, levels)), owner._active(field))
-            slider.setParent(rail)
+            slider.setParent(detail)
+            slider.setGeometry(px(5), detail.height(), width - px(10), px(40))
+            detail.setFixedHeight(detail.height() + slider.height())
             slider.setToolTip("  →  ".join(slider.labels))
-            self._compact_bounds = (px(3), 0, width - px(39), rail.height())
-            self._expanded_bounds = (px(5), detail.height(), width - px(10), rail.height())
-            detail.setFixedHeight(detail.height() + rail.height())
             slider.preview.connect(self.show_effort)
             slider.sliderPressed.connect(lambda: self.setActiveAction(self.rail_action))
             slider.installEventFilter(self)
@@ -268,86 +254,84 @@ class _OptionsMenu(GlassMenu):
                     owner._select(field, levels[index])
             slider.valueChanged.connect(selected)
         else:
-            message = ("Reasoning is always on." if owner._reasoning_required else
-                       "One reasoning level available." if choices else
-                       "No reasoning control for this model.")
-            summary = self.summary_button = self._tool(rail, px, 0, 0, name, ModelSummaryButton)
-            summary.setObjectName("ModelSummary")
-            summary.setFixedSize(width - px(34), rail.height())
-            self._model_text(summary, name, px(18))
-            summary.setToolTip(name + "\n" + message)
-            summary.setAccessibleDescription(message)
-            summary.setFocusPolicy(Qt.NoFocus)
-            summary.clicked.connect(self.details_button.click)
-            self.details_button.setAccessibleDescription(name + ". " + message)
-        self._display_details(False)
+            hint = ("Reasoning is always on." if owner._reasoning_required else
+                    "One reasoning level available." if choices else
+                    "No reasoning control for this model.")
+        if owner._answer_detail_enabled or speeds:
+            # Both pages occupy one slot. Resizing a Wayland popup here can
+            # flip it below the draft and move the button far from the click.
+            self.style_action, slot = self._panel(width)
+            slot.setFixedHeight(px(64))
+            if owner._answer_detail_enabled:
+                self._add_answer_detail(owner, slot, px)
+            if speeds:
+                self._add_speeds(owner, slot, px, speeds)
+        self._model_row(width, px, name, owner, hint)
         self.sync(owner)
 
-    def _add_speeds(self, owner, speeds):
-        for tier in speeds:
-            item = self.add_choice(owner, self.speed_field, tier)
-            item.setVisible(False)
-            self.speed_actions.append(item)
+    def _add_speeds(self, owner, slot, px, speeds):
+        panel = self.speed_section = QWidget(slot)
+        panel.setGeometry(slot.rect())
         note = "Faster speeds can cost more"
         if "performance" in speeds:
             note = "Performance requires Enterprise"
         elif speeds == ("default", "flex"):
             note = "Flex can take longer"
-        label = QLabel(note)
+        label = self.speed_warning = QLabel(note, panel)
         label.setObjectName("EffortDetail")
         label.setAlignment(Qt.AlignCenter)
-        label.setContentsMargins(0, 3, 0, 4)
-        warning = self.speed_warning = QWidgetAction(self)
-        warning.setDefaultWidget(label)
-        warning.setEnabled(False)
-        warning.setVisible(False)
-        self.addAction(warning)
+        label.setGeometry(0, px(38), slot.width(), px(23))
+        for tier in speeds:
+            button = self._tool(panel, px, 0, px(5), _label(tier))
+            button.setObjectName("SpeedChoice")
+            button.setCheckable(True)
+            button.setText(_label(tier))
+            button.setAccessibleDescription(note)
+            button.setToolTip(note)
+            button.clicked.connect(lambda checked, key=tier: owner._select(self.speed_field, key))
+            button.ensurePolished()
+            self.speed_options[tier] = button
+        # Give the longer labels their share even at the smallest zoom.
+        buttons = list(self.speed_options.values())
+        widths = [b.fontMetrics().horizontalAdvance(b.text()) for b in buttons]
+        gap = px(3)
+        start = px(7)
+        extra = slot.width() - 2*start - (len(buttons)-1)*gap - sum(widths)
+        for i, (button, text_width) in enumerate(zip(buttons, widths)):
+            width = text_width + extra//len(buttons) + int(i < extra % len(buttons))
+            button.setGeometry(start, px(5), width, px(30))
+            start += width+gap
+        if self.style_slider is not None:
+            panel.hide()
+            effect = self._row_effect = GlassReveal(slot)
+            effect.setEnabled(False)
+            slot.setGraphicsEffect(effect)
+            swap = self._swap = QVariantAnimation(slot)
+            swap.setDuration(155)
+            swap.setEasingCurve(QEasingCurve.OutCubic)
+            swap.setStartValue(.20)
+            swap.setEndValue(1.)
+            swap.valueChanged.connect(effect.setOpacity)
+            swap.finished.connect(self._finish_swap)
 
-    @staticmethod
-    def _visible(action, visible):
-        # A hidden QWidgetAction can otherwise leave its widget painted at
-        # its last position when the menu shrinks.
-        action.setVisible(visible)
-        if isinstance(action, QWidgetAction):
-            action.defaultWidget().setVisible(visible)
+    def _finish_swap(self):
+        if self._swap is not None:
+            self._swap.stop()
+            self._row_effect.setEnabled(False)
 
-    def _display_details(self, expanded):
-        for action in self.detail_actions:
-            self._visible(action, expanded)
-        if self.slider is not None:
-            # Move the same control above the other settings, retaining
-            # its value, preview connections and input handling.
-            self.slider.compact = not expanded
-            self.slider.setParent(self.effort_label.parentWidget() if expanded else self.rail_action.defaultWidget())
-            self.slider.setGeometry(*(self._expanded_bounds if expanded else self._compact_bounds))
-            self.slider.show()
-        else:
-            self.summary_button.setVisible(not expanded)
-        self.model_button.setVisible(expanded)
-        self.reset_button.setVisible(expanded)
-        self.speed_button.setVisible(expanded and bool(self.speed_actions))
-        button = self.details_button
-        button.setIcon(_icon("chevron" if expanded else "more", theme().colors["ink"]))
-        label = "Hide model settings" if expanded else "Show model settings"
-        button.setAccessibleName(label)
-        button.setToolTip(label)
+    def hideEvent(self, event):
+        self._finish_swap()
+        super().hideEvent(event)
 
-    def _reposition(self):
-        self.adjustSize()
-        self.move(self.parentWidget().popup_origin(self.sizeHint()))
-        self._backdrop = _sample_backdrop(self, self.parentWidget())
-        self.update()
+    def _theme_changed(self):
+        if not theme().motion or not theme().intensity:
+            self._finish_swap()
+        super()._theme_changed()
 
-    def toggle_details(self, expanded):
-        if not expanded and self.speed_button.isChecked():
-            self._show_speeds(False)
-        self.setActiveAction(None)
-        self._display_details(expanded)
-        self._reposition()
-        self.details_button.setFocus(Qt.OtherFocusReason)
-
-    def _add_answer_detail(self, owner, width, px):
-        self.style_action, section = self._panel(width)
+    def _add_answer_detail(self, owner, slot, px):
+        section = self.style_section = QWidget(slot)
+        section.setGeometry(slot.rect())
+        width = slot.width()
         self.style_heading, self.style_label = self._heading(section, px, px(4), "Answer detail")
         slider = self.style_slider = EffortSlider(
             LEVELS, ("Auto", "Concise", "Standard", "Detailed"), owner.response_verbosity(), secondary=True)
@@ -355,7 +339,6 @@ class _OptionsMenu(GlassMenu):
         slider.setAccessibleName(self.style_heading.text())
         slider.setToolTip("  →  ".join(slider.labels))
         slider.setGeometry(px(5), self.style_heading.geometry().bottom() + 1, width - px(10), px(35))
-        section.setFixedHeight(slider.geometry().bottom() + 1 + px(3))
         slider.installEventFilter(self)
         slider.sliderPressed.connect(lambda: self.setActiveAction(self.style_action))
         slider.preview.connect(self.style_label.setText)
@@ -382,24 +365,29 @@ class _OptionsMenu(GlassMenu):
         self.hide()
         self.parentWidget().picker_requested.emit()
 
-    def _show_speeds(self, expand):
-        self.speed_button.setChecked(expand)
-        if self.style_action and self.parentWidget().window().width() <= 500:
-            self._visible(self.style_action, not expand)
-        self._visible(self.speed_warning, expand)
-        for action in self.speed_actions:
-            action.setVisible(expand)
+    def toggle_speed(self, show_speeds):
+        self._finish_swap()
+        self.setActiveAction(None)
+        self.style_section.setVisible(not show_speeds)
+        self.speed_section.setVisible(show_speeds)
+        self._speed_hint()
+        if theme().motion and theme().intensity:
+            self._finish_reveal()
+            self._row_effect.slide_from_right = 10 if show_speeds else -10
+            self._row_effect.setOpacity(self._swap.startValue())
+            self._row_effect.setEnabled(True)
+            self._swap.start()
+        focus = self.speed_button
+        if show_speeds:
+            values = list(self.speed_options.values())
+            focus = next((b for b in values if b.isChecked()), values[0])
+        focus.setFocus(Qt.OtherFocusReason)
 
-    def toggle_speed(self):
-        expand = not self.speed_actions[0].isVisible()
-        self._show_speeds(expand)
-        self._reposition()
-        if expand:
-            self.setFocus(Qt.OtherFocusReason)
-            selected = next((item for item in self.speed_actions if item.isChecked()), self.speed_actions[0])
-            self.setActiveAction(selected)
-        else:
-            self.setActiveAction(None)
+    def _speed_hint(self):
+        speed = self.speed_button.accessibleName()
+        action = "Show answer detail" if self.speed_button.isChecked() else "Choose speed"
+        self.speed_button.setToolTip(speed + "\n" + action)
+        self.speed_button.setAccessibleDescription(action)
 
     def sync(self, owner):
         tier = owner._active(self.speed_field)
@@ -407,8 +395,6 @@ class _OptionsMenu(GlassMenu):
         if self.slider is not None:
             self.slider.set_active(active)
             self.slider.set_speed(tier)
-        else:
-            self.summary_button.set_speed(tier)
         if self.persistent_button is not None:
             self.persistent_button.setChecked(active == "persistent")
             self.persistent_button.setIcon(_icon("persistent", "white" if active == "persistent" else self.accent()))
@@ -417,55 +403,30 @@ class _OptionsMenu(GlassMenu):
         fast = tier in ("priority", "fast", "performance", "ultrafast")
         self.speed_button.setIcon(_icon("speed", self.accent() if fast else theme().colors["muted"]))
         speed = "Speed, " + (_label(tier) if tier else "Project default")
-        self.speed_button.setToolTip(speed)
         self.speed_button.setAccessibleName(speed)
+        self._speed_hint()
         self.reset_button.setEnabled(owner.has_overrides())
         if self.style_slider is not None:
             self.style_slider.set_active(owner.response_verbosity())
             self.style_slider.set_speed(tier)
+        for key, button in self.speed_options.items():
+            button.setChecked(key == tier)
         for action in self.actions():
             data = action.data()
             if data:
                 action.setChecked(owner._active(data[0]) == data[1])
-                if action.isChecked() and action.isVisible() and action in self.speed_actions:
-                    self.setActiveAction(action)
-
-    def _pick_speed(self, action):
-        data = action.data() if action and action.isEnabled() else None
-        if data and data[0] == self.speed_field and not (self.slider and self.slider.isSliderDown()):
-            action.trigger()
-            return True
-        return False
-
-    def mouseReleaseEvent(self, event):
-        action = self.actionAt(event.position().toPoint())
-        if event.button() == Qt.LeftButton and action is self.activeAction() and self._pick_speed(action):
-            return
-        super().mouseReleaseEvent(event)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if QApplication.platformName().startswith("wayland") and self.windowHandle():
-            self.windowHandle().installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        # Wayland can retain the old window-local pointer position when
-        # the popup grows upward without a mouse move. Correct hit testing
-        # before Qt dispatches a stationary click to the old row. Both the
-        # settings chevron and the speed menu resize the popup from its foot.
-        if (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease)
-                and watched is self.windowHandle() and event.button() == Qt.LeftButton):
-            point = self.mapFromGlobal(event.globalPosition())
-            if ((point - event.position()).manhattanLength() > 1
-                    and self.childAt(point.toPoint()) in (self.details_button, self.speed_button)):
-                click = QMouseEvent(event.type(), point, event.globalPosition(), event.button(),
-                                    event.buttons(), event.modifiers(), event.pointingDevice())
-                click.setTimestamp(event.timestamp())
-                QApplication.sendEvent(watched, click)
+        if event.type() == QEvent.KeyPress:
+            key = event.key()
+            # A focused QPushButton otherwise navigates to the nearest
+            # widget outside the speed row, even on a horizontal key.
+            if key in (Qt.Key_Tab, Qt.Key_Backtab) or (
+                key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right)
+                and watched in self.speed_options.values()
+            ):
+                self.keyPressEvent(event)
                 return True
-        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab):
-            self.keyPressEvent(event)
-            return True
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event):
@@ -473,8 +434,8 @@ class _OptionsMenu(GlassMenu):
         # widgets own it on others. Keep the same tab order on both.
         key = event.key()
         if key in (Qt.Key_Tab, Qt.Key_Backtab):
-            buttons = [self.slider, self.details_button, self.speed_button, self.model_button, self.reset_button,
-                       self.persistent_button, self.style_slider]
+            buttons = [self.slider, self.persistent_button, self.style_slider, *self.speed_options.values(),
+                       self.speed_button, self.model_button, self.reset_button]
             order = [b for b in buttons if b and b.isVisible() and b.isEnabled()]
             step = -1 if key == Qt.Key_Backtab or event.modifiers() & Qt.ShiftModifier else 1
             # Keys already address the slider on open. With no slider, let
@@ -491,14 +452,13 @@ class _OptionsMenu(GlassMenu):
                 slider.cancel_drag()
             elif slider.hasFocus() and slider.step_key(key):
                 return
-        if key in (Qt.Key_Up, Qt.Key_Down) and self.activeAction() in self.speed_actions:
-            tiers = self.speed_actions
-            index = tiers.index(self.activeAction()) + (1 if key == Qt.Key_Down else -1)
-            self.setActiveAction(tiers[index % len(tiers)])
+        focused = self.focusWidget()
+        if focused in self.speed_options.values() and key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right):
+            buttons = list(self.speed_options.values())
+            offset = 1 if key in (Qt.Key_Right, Qt.Key_Down) else -1
+            buttons[(buttons.index(focused) + offset) % len(buttons)].setFocus(Qt.TabFocusReason)
             return
         if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
-            if self._pick_speed(self.activeAction()):
-                return
             if isinstance(self.focusWidget(), QPushButton):
                 self.focusWidget().click()
                 return
@@ -523,13 +483,21 @@ QLabel#EffortValue {{ color: {self.accent()}; font-weight: 600; }}
 QLabel#EffortDetail {{ color: {colors['muted']}; font-size: {scaled_px(12, scale)}px; font-weight: 400; }}
 QWidget#ModelCard QPushButton {{ color: {colors['muted']}; background: transparent;
     min-width: 0; min-height: 0; padding: 0; margin: 0; border: 1px solid transparent; border-radius: 11px; }}
-QWidget#ModelCard QPushButton#ModelSummary {{ text-align: left; padding-left: {scaled_px(9, scale)}px; }}
-QWidget#ModelCard QPushButton#ModelName, QWidget#ModelCard QPushButton#ModelSummary {{ color: {colors['ink']}; font-size: {scaled_px(14, scale)}px; font-weight: 600; }}
+QWidget#ModelCard QPushButton#ModelName {{ color: {colors['ink']}; font-size: {scaled_px(14, scale)}px; font-weight: 600; }}
 QWidget#ModelCard QPushButton:hover, QWidget#ModelCard QPushButton:checked {{ background: rgba(167,141,255,35); color: {colors['ink']}; }}
 QWidget#ModelCard QPushButton:focus {{ border-color: {self.accent()}; }}
+QWidget#ModelCard QPushButton#SpeedChoice {{ background: rgba(160,132,217,20); color: {colors['ink']};
+    font-size: {scaled_px(12, scale)}px; font-weight: 550; border-radius: {radius}px; }}
+QWidget#ModelCard QPushButton#SpeedChoice:hover {{ background: rgba(176,137,245,54); }}
+QWidget#ModelCard QPushButton#SpeedChoice:checked {{
+    color: white; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #b52787, stop:1 #6131ce);
+    border-color: rgba(247,183,255,174); }}
+QWidget#ModelCard QPushButton#SpeedChoice:focus {{ border-color: {self.accent()}; }}
 QWidget#ModelCard QPushButton#Persistent {{ border-radius: {radius}px; background: rgba(153,107,255,44); border-color: rgba(185,142,255,92); }}
 QWidget#ModelCard QPushButton#Persistent:hover, QWidget#ModelCard QPushButton#Persistent:focus {{ border-color: {self.accent()}; }}
-QWidget#ModelCard QPushButton#Persistent:checked {{ background: #7442d1; border-color: #ded0ff; }}
+QWidget#ModelCard QPushButton#Persistent:checked {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #f04eac, stop:0.55 #ab32d2, stop:1 #6746fa);
+    border-color: #ffd1fb; }}
 """
 
 
@@ -600,6 +568,18 @@ class ModelControls(ComposerModelButton):
 
     def response_verbosity(self):
         return self._verbosity
+
+    def turn_profile(self):
+        """Freeze the displayed choices for this request, without the account or prompt."""
+        if not self.has_overrides():
+            return ()
+        details = []
+        for field, label in ((self.effort_field, "Reasoning"), (_LOCAL, "Thinking"), (self.speed_field, "Speed")):
+            if field in self._choices and (active := self._active(field)):
+                details.append((label, _label(active)))
+        if self._answer_detail_enabled and self._verbosity != "automatic":
+            details.append(("Answer detail", self._verbosity.title()))
+        return tuple(details)
 
     def _select_style(self, value):
         if value in LEVELS and value != self._verbosity:
@@ -787,8 +767,8 @@ class ModelControls(ComposerModelButton):
             menu.move(origin)
 
     def popup_origin(self, size):
-        # Keep the draft visible while comparing settings, even when the
-        # speed list expands. Standalone buttons anchor to their own row.
+        # Keep the draft visible when comparing settings. Standalone
+        # buttons anchor to their own row.
         composer = self.parentWidget()
         if composer is None or composer.objectName() != "ComposerGroup":
             composer = self

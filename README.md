@@ -1,4 +1,4 @@
-# DREN 2.68.39
+# DREN 2.68.46
 
 DREN is an open-source desktop app for running AI agents and studying language models. Open Chat to connect a model. Use the + menu to create an Agent Swarm, review its tools in Harness Inspector, or open Model Insights to inspect tensors and token probabilities. Training and model inspection require compatible model files and separate worker dependencies.
 
@@ -13,6 +13,14 @@ Use standard 64-bit CPython 3.11–3.14 with pip and venv. Setup downloads the d
 - **Linux x86-64** — Extract the Linux archive to a permanent directory. Run `./install-linux.sh` there as your regular user. Open DREN (Public Beta) or run `./run-linux.sh`. Leave that folder in place.
 
 These packages are unsigned. Windows and macOS still need native testing. If your system blocks setup, keep its security controls enabled and report the error. The public beta uses a separate profile. Close DREN before updating. Keep the previous folder until the new version works for you.
+
+## New in this build
+
+Chat and Agent Swarm show the active command, elapsed time and the latest available output. Expand a completed command to see its details. Replies support larger headings and nested lists.
+
+When monitoring a job, the model can choose **Sleep** between checks. **Wake now** resumes the turn early. **Stop** ends the wait and leaves independent jobs running. Keep DREN open. Local training may prevent a model from using the same GPU.
+
+For supported local models, **Auto-Update Context** can grow the context window as a conversation gets longer. Turn it off to keep a manual context size. Model and hardware limits still apply.
 
 ## Connect a model
 

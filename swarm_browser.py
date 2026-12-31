@@ -885,7 +885,9 @@ class SwarmBrowserDock(QSplitter):
             return
         name = request["action"]
         if name == "scroll_tab":
-            command = {"scroll": 1 if request["direction"] == "down" else -1}
+            direction = request["direction"]
+            command = {"scroll": 1 if direction in ("down", "bottom") else -1,
+                       "edge": direction in ("top", "bottom")}
         else:
             index = request.get("target")
             if type(index) is not int or not 1 <= index <= len(pane.page_targets):
@@ -908,6 +910,14 @@ class SwarmBrowserDock(QSplitter):
         address = public_url(pane.view.url().toString())
 
         attempts = 0
+        def verify_edge():
+            if self._request is not request:
+                return
+            if not self._target_matches(pane, request):
+                self._resolve("denied")
+                return
+            interact(pane, {**command, "verifyEdge": True, "retry": attempts < 3}, found)
+
         def found(result):
             nonlocal attempts
             if self._request is not request:
@@ -915,13 +925,24 @@ class SwarmBrowserDock(QSplitter):
             if not result or not self._target_matches(pane, request):
                 self._resolve("error", error="The page changed. Request the visible tab again.")
                 return
-            if name == "scroll_tab" and not result.get("moved"):
+            if name == "scroll_tab" and command["edge"]:
+                if result.get("settling"):
+                    attempts += 1
+                    if attempts == 1:
+                        pane.agent_pointer.point(result["x"], result["y"], hold=False)
+                    QTimer.singleShot(150, self, verify_edge)
+                    return
+                if not result.get("reached"):
+                    self._target_page = None
+                    self._resolve("error", error=f"The page moved before I could verify the {direction}.")
+                    return
+            elif name == "scroll_tab" and not result.get("moved"):
                 self._target_page = None
                 edge = "top" if request["direction"] == "up" else "bottom"
                 self._resolve("error", error=f"Couldn’t scroll further toward the {edge} of the visible page.")
                 return
             clicking = name == "click_tab"
-            if clicking:
+            if name != "scroll_tab":
                 # Chromium presents the new viewport after Qt has laid out
                 # the review row. Don't aim using the old page coordinates.
                 scale = pane.view.zoomFactor()
@@ -934,7 +955,11 @@ class SwarmBrowserDock(QSplitter):
                         QTimer.singleShot(20, self, lambda: interact(pane, command, found)
                                           if self._request is request and pane in self._browsers else None)
                     return
-            pane.agent_pointer.point(result["x"], result["y"], hold=clicking)
+            if name == "point_tab" and not pane.agent_pointer.hover(result["x"], result["y"]):
+                self._resolve("error", error="The page is no longer visible. Read the tab again.")
+                return
+            if name != "scroll_tab" or not command["edge"]:
+                pane.agent_pointer.point(result["x"], result["y"], hold=clicking)
             if clicking:
                 self._pending_click = pane, {"click": True, "id": index, "x": result["x"], "y": result["y"]}, address
                 if self._automatic:

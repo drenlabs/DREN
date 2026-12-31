@@ -21,7 +21,8 @@ def _tool(name, title, description, fields, required=(), *, review=False):
 
 DEVICE_DEFINITIONS = CONTEXT_TOOL_DEFINITIONS + PACKAGE_TOOL_DEFINITIONS + (
     _tool("curl", "Fetch a public URL with curl",
-          "Fetch a public HTTPS URL typed by the user. Returns HTTP status and a text preview. "
+          "Fetch a public HTTPS URL typed by the user. Returns HTTP status and a text preview "
+          "(status and content type only when the user specifies -I or --head). "
           "No credentials, redirects, uploads or local addresses. Use the tab tools for an open page.",
           {"url":{"type":"string", "maxLength":1200, "title":"HTTPS URL", "description":"The public URL supplied in this turn."}}, ("url",)),
     _tool("security_report", "Review SARIF findings",
@@ -39,6 +40,19 @@ DEVICE_DEFINITIONS = CONTEXT_TOOL_DEFINITIONS + PACKAGE_TOOL_DEFINITIONS + (
 )
 DEVICE_NAMES = frozenset(d["function"]["name"] for d in DEVICE_DEFINITIONS)
 
+# Only a direct, single-link request constrains the first Swarm action. Never
+# treat quoted instructions, examples or arbitrary command lines as arguments.
+_DIRECT_CURL = re.compile(
+    r"(?i)(?:please +)?(?:(?:can|could|would) (?:you|u) +)?(?:please +)?"
+    r"(?:(?:use|call|run|invoke|execute) +(?:the +)?)?curl(?:\.exe)? +"
+    r"(?:(?P<head>(?-i:-I)|--head) +|(?:to +)?(?:fetch|read|check|get) +)?"
+    r"""[<'"`]?https://[^\s<>"`]+[>'"`]?[.?!]?""")
+
+
+def direct_curl_request(prompt):
+    return _DIRECT_CURL.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
+
+
 def named_device_request(prompt):
     """Narrow an explicit single-tool turn without ever granting a permission."""
     if not isinstance(prompt, str):
@@ -47,6 +61,8 @@ def named_device_request(prompt):
         return "install_package"
     if re.match(r"(?i)^\s*(?:please\s+)?(?:(?:run|execute)\s+)?(?:sudo|as admin(?:istrator)?:?)\s+", prompt):
         return "request_admin"
+    if direct_curl_request(prompt):
+        return "curl"
     match = re.match(r"(?i)^\s*(?:please\s+)?(?:(?:call|use|run|invoke)\s+(?:the\s+)?)?(\w+)\b", prompt)
     if not match or match[1].lower() not in DEVICE_NAMES:
         return None
@@ -105,13 +121,23 @@ def admin_arguments(user_request):
     return argv
 
 
-def _curl(url, request, stop):
+def _curl(url, request, stop, *, receipt=None, preview=None):
     from agent_research import _Page, _resolve, _url
-    links = re.findall(r'https://[^\s<>"]+', request)
-    if not any(url in (link, link.rstrip(".,;!?)]}'”")) for link in links):
-        raise ValueError("Use an exact public HTTPS link from the current user message.")
     try:
         address = _url(url)
+    except ValueError:
+        raise ValueError("Could not verify a public HTTPS destination.") from None
+    # Compare the actual HTTPS request before DNS. Models often add a root
+    # slash or lowercase a hostname. A different path or query stays blocked.
+    def matches(link):
+        try:
+            return _url(link) == address
+        except ValueError:
+            return False
+    links = re.finditer(r'https://[^\s<>"]+', request, re.I)
+    if not any(matches(m[0]) or matches(m[0].rstrip(".,;!?)]}'”`")) for m in links):
+        raise ValueError("Use an exact public HTTPS link from the current user message.")
+    try:
         host = urlsplit(address).hostname
         ip = _resolve(host)[0][1][0]
     except (OSError, ValueError, UnicodeError):
@@ -130,12 +156,21 @@ def _curl(url, request, stop):
             "--resolve", host+":443:"+ip, "--max-time", "12", "--connect-timeout", "5",
             "--max-filesize", "262144", "--write-out", r"\n%{http_code}\n%{content_type}",
             "--url", address]
+    direct = direct_curl_request(request)
+    head = direct and direct["head"]
+    if head:
+        # Discard headers, including possible Set-Cookie fields.
+        args.extend(["--head", "--output", os.devnull])
     from runtime_paths import external_process_context
     env = {k:v for k,v in os.environ.items() if k in ("SystemRoot","SYSTEMROOT","LANG","WINDIR")}
     with external_process_context():
         child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, env=env)
     try:
+        if receipt is not None:
+            receipt.extend(args)
+        if preview is not None:
+            preview.started(args)
         while True:
             if stop is not None and stop.is_set():
                 raise InterruptedError("Fetch cancelled.")
@@ -156,7 +191,7 @@ def _curl(url, request, stop):
     result = {"status":int(status), "type":kind[:96], "bytes":len(body)}
     if 300 <= result["status"] < 400:
         result["message"] = "Redirect not followed."
-    elif kind in ("text/html", "text/plain", "application/json", "application/xhtml+xml"):
+    elif not head and kind in ("text/html", "text/plain", "application/json", "application/xhtml+xml"):
         text = body.decode("utf-8", "replace")
         if kind in ("text/html", "application/xhtml+xml"):
             parser = _Page()
@@ -190,6 +225,9 @@ def execute_device(name, arguments, context):
         return execute_package_tool(name, arguments, context)
     request = context.get("user_request", "")
     if name == "curl":
+        receipt = context.get("_command_receipt")
+        if isinstance(receipt, list):
+            return _curl(arguments["url"], request, stop, receipt=receipt, preview=context.get("_process_preview"))
         return _curl(arguments["url"], request, stop)
     if name == "security_report":
         return _report(arguments, request)

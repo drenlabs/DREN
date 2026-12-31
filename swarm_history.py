@@ -18,16 +18,32 @@ from swarm_context import SharedNote, TURN_LIMIT
 from workspace_data import MAX_SESSION_FILE_BYTES, write_utf8_atomic
 
 HISTORY_LIMIT = 10
-EARLIER_BYTES = 256 * 1024
+EARLIER_BYTES = 8 * 1024 * 1024
+_TEXT_ROUTE = re.compile(r"(?:branch/[1-9][0-9]?/)?(?:request:|preset:)?(?:api:)?[0-9a-f]{64}")
+
+
+def _archive_row(row):
+    """An unshareable side task needs only a branch pointer. Never archive its payload."""
+    route = row.get("route", "")
+    if delegated_skip(route) is not None:
+        return dict(route=route, status="completed", goal="", answer="", questions=[])
+    if not _TEXT_ROUTE.fullmatch(route):
+        return None
+    if row.get("status") != "completed":
+        # A cancelled run is still a link to its parent, never a source of text.
+        return dict(row, goal="", answer="", questions=[])
+    if "request:" in route:
+        return dict(row, answer="", questions=[])
+    return row
 
 
 def _earlier(turns):
-    """Keep only a contiguous, bounded tail of eligible private-model text."""
+    """Retain contiguous, route-bound text independently of the run picker."""
     extra = []
     remaining = EARLIER_BYTES - 2
     for row in reversed(turns[:-HISTORY_LIMIT]):
-        if row["status"] != "completed" or not re.fullmatch(
-                r"(?:branch/[1-9][0-9]?/)?(?:preset:)?[0-9a-f]{64}", row["route"]):
+        row = _archive_row(row)
+        if not row:
             break
         remaining -= wire_size(row) + 2
         if remaining < 0 or len(extra) >= TURN_LIMIT - HISTORY_LIMIT:
@@ -190,20 +206,25 @@ def _text_turn(run):
     if any(row.get("command") == "personal_context" or answer == row.get("output")
            for row in run.get("command_history", ())):
         answer = ""
-    # Preserve provenance in the v1 text format. This can never match a
-    # local model route (SHA-256), including after a process restart.
+    # Route markers are distinct for a private model, verified account,
+    # request-only row and delegated branch. Never persist account details.
     route = "delegated" if run.get("delegated_from") else ""
     if route and run.get("conversation_parent"):
         # A relative distance survives truncation of the oldest rows.
         distance = run["run_number"] - run["conversation_parent"] - 1
         if distance > 0:
             route += f"/{distance}"
-    if (answer and not route and status == "completed"
-            and (run["backend"] == "local" or run["backend"] == "ollama" and loopback_endpoint(run["endpoint"])
-                 and not run["model"].casefold().endswith(("-cloud", ":cloud")))
-            and plain_conversation(run) and not run.get("standalone_goal")):
-        route = _route(run.get("local_path") or run["endpoint"], run["model"])
-        if run["pattern"] != "adaptive":
+    if (not route and not run.get("standalone_goal")
+            and not run.get("isolate_workers") and not run.get("security_finding_count")):
+        if run["backend"] == "api" and run.get("_history_binding"):
+            route = "api:" + run["_history_binding"]
+        elif (run["backend"] == "local" or run["backend"] == "ollama" and loopback_endpoint(run["endpoint"])
+              and not run["model"].casefold().endswith(("-cloud", ":cloud"))):
+            route = _route(run.get("local_path") or run["endpoint"], run["model"])
+    if route and not route.startswith("delegated"):
+        if status != "completed" or not answer or not plain_conversation(run):
+            route = "request:" + route
+        elif run["pattern"] != "adaptive":
             # Presets can resume text but never supply related goal-loop notes.
             route = "preset:" + route
         if run.get("conversation_parent"):
@@ -337,9 +358,9 @@ class SwarmHistory(QObject):
                 if row["route"] == route and row["answer"] and row["status"] == "completed"]
 
     def retire(self, run):
-        """Drop live objects, preserving eligible text for local retrieval."""
-        row = _text_turn(run) if run["run_number"] > self.page.followup_boundary else {}
-        if not row.get("route") or row["route"].startswith("delegated") or wire_size(row) + 4 > EARLIER_BYTES:
+        """Drop live objects, preserving eligible text on the same route."""
+        row = _archive_row(_text_turn(run)) if run["run_number"] > self.page.followup_boundary else None
+        if not row or wire_size(row) + 4 > EARLIER_BYTES:
             self._retired.clear()
             # Preserve the boundary even when the older contents are gone.
             row = dict(route="", status="interrupted", goal="", answer="", questions=[])
@@ -374,11 +395,16 @@ class SwarmHistory(QObject):
         """Newest first, ending at the selected run. Never infer a destination from display text."""
         page = self.page
         end = page.run_number
+        binding = None
+        if page.selected_api_profile:
+            from session_identity import swarm_binding
+            binding = swarm_binding(page)
         for run in self._lineage():
             end = run.get("conversation_parent", run["run_number"] - 1)
             if run.get("delegated_from"):
                 continue
             if (not page._matches_run_model(run)
+                    or run.get("_history_binding") != binding
                     or run.get("standalone_goal") or run.get("isolate_workers")
                     or run.get("security_finding_count")):
                 return
@@ -405,16 +431,24 @@ class SwarmHistory(QObject):
                 row["clarifications"] = questions
             yield row
 
-        # Archives from a hosted model, unverified server or tool run have no
-        # reusable route. Never send saved text to an external connection.
-        if not page._private_model():
+        if binding:
+            route = "api:" + binding
+        elif page._private_model():
+            route = _route(page.selected_local_path or page.endpoint, page.selected_model[0])
+        else:
             return
-        route = _route(page.selected_local_path or page.endpoint, page.selected_model[0])
+        verified = False
         for number, turn in reversed(list(enumerate(self.archived, 1)) + self._retired):
             if number > end:
                 continue
             if number <= page.followup_boundary or number != end:
                 break
+            if binding and number <= len(self.archived) and not verified:
+                # A file copied from another team cannot opt itself into sharing.
+                if (self.resume.get("model") != page._resume_model_id(page.selected_model)
+                        or not self.current_resume()):
+                    break
+                verified = True
             end -= 1
             distance = delegated_skip(turn["route"])
             if distance is not None:
@@ -424,8 +458,13 @@ class SwarmHistory(QObject):
             if branch:
                 end -= int(branch[1])
             destination = branch[2] if branch else turn["route"]
-            if destination not in (route, "preset:" + route) or turn["status"] != "completed":
+            if destination not in (route, "preset:" + route, "request:" + route):
                 break
+            if turn["status"] != "completed":
+                continue
+            if destination.startswith("request:"):
+                yield {"user": turn["goal"]}
+                continue
             row = {"user": turn["goal"], "assistant": turn["answer"]}
             questions = [[q, a] for role, q, a in turn["questions"] if role == "Lead"]
             if questions:

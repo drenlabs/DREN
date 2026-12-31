@@ -166,7 +166,7 @@ class CapacityPanel(GlassFrame):
         suffix = ""
         if active and live:
             parallel = live["parallel"]
-            summary = f"{live['running']} running   ·   {live['queued']} queued"
+            summary = capacity_summary(live)
             if live["waiting_for"] == "memory":
                 suffix = "Waiting for free memory."
         elif not plan.agents:
@@ -199,3 +199,9 @@ class CapacityPanel(GlassFrame):
         detail += ("\n15% headroom  ·  32 MiB per agent  ·  "
                    f"Up to {plan.turns:,} shared turns")
         self.detail.setText(detail)
+
+
+def capacity_summary(live):
+    if live.get("sleeping"):
+        return "   ".join(f"{live[key]} {key}" for key in ("running", "sleeping", "queued") if live[key])
+    return f"{live['running']} running · {live['queued']} queued"

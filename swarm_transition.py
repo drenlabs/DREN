@@ -6,7 +6,9 @@ from pathlib import Path
 from PIL import ImageFilter, ImageQt
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import (QColor, QImage, QImageReader, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
+
+from window_input import WindowInput
 
 from glass_theme import PINK, theme, _alpha
 from swarm_chat_widgets import _paint_swarm_mark
@@ -37,6 +39,7 @@ class SwarmEntrance(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.owner = parent
+        self._input_watch = WindowInput(self)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.NoFocus)
         self.motion = QVariantAnimation(self)
@@ -70,7 +73,7 @@ class SwarmEntrance(QWidget):
         self.amount = 0.
         self.show()
         self.raise_()
-        QApplication.instance().installEventFilter(self)
+        self._input_watch.start(self.parentWidget())
         self.motion.start()
 
     def frame(self, t):
@@ -103,7 +106,7 @@ class SwarmEntrance(QWidget):
     def eventFilter(self, obj, event):
         kind = event.type()
         if kind in (QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.Wheel, QEvent.TouchBegin,
-                    QEvent.ApplicationDeactivate) or (obj is self.parentWidget() and kind == QEvent.Resize):
+                    QEvent.WindowDeactivate) or (obj is self.parentWidget() and kind == QEvent.Resize):
             self.finish()
             # A dismissal click should not activate an obscured control.
             return kind in (QEvent.MouseButtonPress, QEvent.TouchBegin, QEvent.Wheel)
@@ -112,7 +115,7 @@ class SwarmEntrance(QWidget):
     def finish(self):
         self.motion.stop()
         if not self.isHidden():
-            QApplication.instance().removeEventFilter(self)
+            self._input_watch.stop()
             self.hide()
         if self.parentWidget() is not self.owner:
             self.setParent(self.owner)

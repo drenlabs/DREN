@@ -29,6 +29,7 @@ from live_labels import LabelLocator
 from live_voice import VoiceInput
 from local_assist_model import VerifiedLocalModel, _direct, transport_endpoint
 from popup_widgets import GlassChoiceBox, GlassDialog
+from window_input import WindowInput
 
 
 _DISMISS_QUESTION = {"never mind", "nevermind", "no, never mind", "no never mind", "cancel that"}
@@ -133,6 +134,7 @@ class LivePanel(GlassDialog):
         # Keep the computer-control surface visible when the workbench minimizes.
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.owner = owner
+        self._input_watch = WindowInput(self)
         self.setWindowTitle("DREN Live")
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -727,7 +729,7 @@ class LivePanel(GlassDialog):
             self.raise_()
             self.activateWindow()
             self.prompt.setFocus()
-        QApplication.instance().installEventFilter(self)
+        self._input_watch.start(self.grip, self.bar, self.prompt, self.preferences, self.operation, self.speed)
         if not self.catalog:
             self.probe_models()
 
@@ -1903,7 +1905,7 @@ class LivePanel(GlassDialog):
             return
         self._closed = True
         self.fade_note.stop()
-        QApplication.instance().removeEventFilter(self)
+        self._input_watch.stop()
         self.stop()
         # stop() kills workers asynchronously. On close the panel and its
         # children can be deleted before Qt receives their exit notifications.

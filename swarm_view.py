@@ -31,9 +31,12 @@ from question_card import QuestionCard
 from goal_swarm import DEFAULT_AGENTS, DEFAULT_STEPS
 from swarm_capacity import INT_MAX, calculate
 from swarm_memory import snapshot as memory_snapshot
-from swarm_capacity_view import CapacityPanel
+from swarm_capacity_view import CapacityPanel, capacity_summary
 from interface_detail import detail_index
 from model_controls import ModelControls
+from persistent_status import PersistentStatus
+from turn_activity import TurnActivity, team_tasks
+from chat_activity import command_html, elapsed_label, profile_html, sleep_note, terminal_mark
 from model_data import generation_rate
 from motion_widgets import GlassTabBar
 from popup_widgets import GlassChoiceBox, GlassDialog, GlassMenu
@@ -41,6 +44,7 @@ from search_tools import requested_web_query
 from provider_settings import PROVIDERS, provider_route, requires_api_key
 from session_activity import activity_store, show_session_activity
 from swarm_timeline import paragraphs, render_activity
+from reply_markup import reply_blocks
 from swarm_browser import SwarmBrowserDock
 from workspace_links import direct_tab_request, follow_workspace_link, linked_text, open_direct_web
 from reply_selection import ReplySelection
@@ -127,6 +131,7 @@ class SwarmChatPage(QWidget):
         self._quote_provider_ids = {}
         self._retry_quote_scope = None
         self._installed_identities = {}
+        self.context_parameters = {}
         self._installed_choices = set()
         self._transcript_markup = ""
         self.endpoint = endpoint.rstrip("/")
@@ -338,12 +343,12 @@ class SwarmChatPage(QWidget):
         self.context_policy.setToolTip("Shared agents can see team notes. The delegating agent can isolate an assignment. "
                                        "Choose isolation to give every worker a fresh context.")
         self.previous_work = GlassChoiceBox()
-        self.previous_work.addItem("Recent conversation", "recent")
+        self.previous_work.addItem("Full conversation", "recent")
         self.previous_work.addItem("Use related goals", "related")
         self.previous_work.addItem("Current goal only", "off")
         self.previous_work.setToolTip(
-            "Recent conversation includes earlier messages sent to this model and connection. "
-            "Local models can retrieve relevant excerpts from up to 64 eligible turns. "
+            "Include this branch’s conversation with the same model and connection. "
+            "When it no longer fits, keep recent messages and relevant excerpts. "
             "Current goal only starts fresh. Related goals searches recent answers on a local model.")
         self.agent_limit = QSpinBox()
         self.agent_limit.setRange(1, INT_MAX)
@@ -534,6 +539,14 @@ class SwarmChatPage(QWidget):
         self.handoff_button.setObjectName("Quiet")
         self.handoff_button.hide()
         chat.addWidget(self.handoff_button)
+        engine = self.engine
+        self.turn_activity = TurnActivity(engine.waits, lambda: team_tasks(engine),
+                                          lambda role: engine._steps.get(role, {}).get("role", role))
+        chat.addWidget(self.turn_activity)
+        engine.tools.runner.busy_changed.connect(self.turn_activity.refresh)
+        engine.progress.connect(self.turn_activity.progress)
+        self.persistent_status = PersistentStatus()
+        chat.addWidget(self.persistent_status, 0, Qt.AlignHCenter)
         composer = self.composer_group = GlassFrame()
         composer.setObjectName("ComposerGroup")
         compose = QVBoxLayout(composer)
@@ -581,6 +594,8 @@ class SwarmChatPage(QWidget):
         self.browser_dock.file_selection_requested.connect(self._quote_selection)
         self.engine.tools.tab_handler = self._propose_tab
         self.engine.tools.access_current = self._run_access_current
+        # Resuming is another model request, even without tools or Full access.
+        self.engine.wait_scope = lambda: (self._session.key, self._quote_scope())
         self.engine.tools.device_handler = self._prepare_device
         if not self._shared_dock:
             self.browser_dock.browser_authorized = self._browser_authorized
@@ -1277,10 +1292,12 @@ class SwarmChatPage(QWidget):
             self._collapsed_traces.symmetric_difference_update({key})
             self._render_transcript(record, disclosure=anchor)
         elif url.scheme() == "receipt":
-            match = re.fullmatch(r"(\d+)/(\d+)", url.path())
+            match = re.fullmatch(r"(\d{1,12})/(t?\d{1,9})", url.path())
             if not match:
                 return
-            number, index = map(int, match.groups())
+            number, index = int(match[1]), match[2]
+            if index.isdigit():
+                index = int(index)
             anchor = f"receipt-{number}-{index}"
             if anchor in self.transcript.command_blocks:
                 self._expanded_receipts.symmetric_difference_update({(number, index)})
@@ -2340,6 +2357,10 @@ class SwarmChatPage(QWidget):
             if not local_path:
                 options["model_options"] = self.model_controls.options()
             destination = api["base_url"] if api else "" if local_path else self.endpoint
+            if self._private_model():
+                from context_growth import enabled
+                options["auto_context"] = enabled(model, local_path, destination,
+                                                  None if local_path else self.context_parameters.get(model))
             mode = self._thinking_mode(model, source)
             if self.engine.start(task, model, destination, pattern,
                                  local_path=local_path or None,
@@ -2386,6 +2407,11 @@ class SwarmChatPage(QWidget):
                 self.image_draft.clear()
                 self._remove_report()
                 self.runs[0]["retry_of"] = source["run_number"]
+                # The engine retries the original provider options, even if
+                # the picker was edited while reading the previous reply.
+                if self.selected_api_profile:
+                    self.runs[0]["_turn_profile"] = source.get("_turn_profile", ())
+                    self._render_transcript(self._selected())
                 for key in ("original_goal", "followup_method", "user_message", "follows_run"):
                     if key in source:
                         self.runs[0][key] = source[key]
@@ -2408,6 +2434,11 @@ class SwarmChatPage(QWidget):
             self._retry_quote_scope = self._quote_scope() if snapshot.get("selected_excerpt") else None
             self.runs.insert(0, {**snapshot, "run_number": self.run_number,
                                  "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            self.runs[0]["_turn_profile"] = self.model_controls.turn_profile()
+            if self.selected_api_profile:
+                from session_identity import swarm_binding
+                self.runs[0]["_history_binding"] = swarm_binding(self)
+                self.runs[0]["_persistent"] = self.engine._model_options.get("openai_effort") == "persistent"
             if self.incoming_task:
                 self.runs[0]["delegated_from"] = self.incoming_task.source.team_name
             if parent and parent["run_number"] < self.run_number - 1:
@@ -2434,6 +2465,12 @@ class SwarmChatPage(QWidget):
         if not self.runs:
             return
         self.runs[0].update(snapshot)
+        persistent = self.runs[0].get("_persistent") and snapshot["status"] == "running"
+        if snapshot["status"] != "running":
+            self.turn_activity.clear_progress()
+        self.turn_activity.refresh()
+        self.persistent_status.set_turn(self.started if persistent else None,
+                                        waiting=bool(snapshot.get("pending_question") or self.engine.waits.active))
         history = snapshot.get("command_history")
         if history:
             activity_store().swarm((id(self), self.run_number), history)
@@ -2655,15 +2692,15 @@ class SwarmChatPage(QWidget):
             speed = reply_speed_footer(metrics, colors["muted"], ordinal)
             if not speed:
                 below.add(ordinal)
+            def layout(body, inline):
+                return reply_blocks(body, inline, zoom=theme().zoom_percent,
+                                    reply_index=None if speed else ordinal)
             if "**Sources**" in answer:
                 from agent_research import inline_sources
-                blocks = inline_sources(answer, colors["accent"])
+                blocks = inline_sources(answer, colors["accent"], layout=layout)
                 if blocks:
-                    if not speed:
-                        blocks[-1] = f'<a name="reply-actions-{ordinal}"></a>' + blocks[-1]
-                    return "".join('<p style="white-space:pre-wrap; margin:2px 0 8px 0">'
-                                   + block.replace("\n", "<br>") + "</p>" for block in blocks) + speed
-            return paragraphs(answer, reply_index=None if speed else ordinal) + speed
+                    return blocks + speed
+            return layout(answer, linked_text) + speed
 
         parts = [f"<style>p {{margin: 5px 0 11px 0;}} h4 {{margin: 14px 0 4px 0; "
                  f"color: {colors['heading']};}} small {{color: {colors['muted']};}} "
@@ -2692,7 +2729,7 @@ class SwarmChatPage(QWidget):
                          f"<a name='sent-goal-{run['run_number']}'></a>{goal}</p>")
             capacity = run.get("capacity")
             if capacity and run["status"] == "running" and run.get("pattern") == "adaptive":
-                status = f"{capacity['running']} running · {capacity['queued']} queued"
+                status = capacity_summary(capacity)
                 local = _local_capacity(run.get("model", ""), run.get("endpoint", self.endpoint),
                                         api=run.get("backend") == "api", native=run.get("backend") == "local")
                 if capacity["waiting_for"] == "provider":
@@ -2703,12 +2740,39 @@ class SwarmChatPage(QWidget):
                     status += " · Waiting for memory"
                 if local:
                     status = f'<a href="capacity:details">{status} ›</a>'
-                parts.append(f'<p><small>{status}</small></p>')
+                # A lone sleeper is already identified by the live countdown.
+                if not (capacity.get("sleeping") == 1 and not (capacity["running"] or capacity["queued"])
+                        and not capacity.get("waiting_for")):
+                    parts.append(f'<p><small>{status}</small></p>')
             if run.get("security_finding_count"):
                 total = run["security_finding_count"]
                 parts.append(f"<p align='right'><small>{total:,} shared {'finding' if total == 1 else 'findings'}</small></p>")
-            for entry in run.get("tool_history", ()):
+            number = run["run_number"]
+            timeline = self.engine.activity_timeline(number)
+            profile = run.get("_turn_profile")
+            if profile and run["status"] != "running":
+                duration = elapsed_label(run["elapsed_seconds"]) if "elapsed_seconds" in run else ""
+                parts.append(profile_html(profile, colors["muted"], inline=True, duration=duration))
+            for step in run.get("steps", ()):
+                if step.get("sleep_returns") and not step.get("sleeping"):
+                    parts.append(f'<p><small><b>{escape(step["role"])}</b> &nbsp; '
+                                 f'{sleep_note(step["sleep_returns"])}</small></p>')
+            for index, entry in enumerate(run.get("tool_history", ())):
+                # Actual live process details are already beside the composer.
+                if entry["status"] == "running" and entry["name"] in ("run_command", "curl"):
+                    continue
                 title = escape(TOOL_TITLES.get(entry["name"], entry["name"]))
+                view = timeline.tool_commands.get(index) if timeline else None
+                if view:
+                    opened = (number, f"t{index}") in self._expanded_receipts
+                    state = "" if entry["status"] in ("completed", "shared") else " · " + escape(entry["status"])
+                    parts.append(f'<p><a name="receipt-{number}-t{index}" href="receipt:{number}/t{index}" '
+                                 f'style="color:{colors["muted"]};text-decoration:none">{terminal_mark(colors["muted"])} '
+                                 f'{escape(entry["role"])} &nbsp; {escape(view["program"])}{state} '
+                                 f'{"⌄" if opened else "›"}</a></p>')
+                    if opened:
+                        parts.append(command_html(view, colors["muted"], mark=False))
+                    continue
                 parts.append(f"<p><small><b>{escape(entry['role'])}</b> &nbsp; {title} ({escape(entry['status'])})</small></p>")
             for entry in run.get("skill_history", ()):
                 action = {"create_skill": "Create skill", "read_skill": "Read skill", "list_skills": "List skills"}[entry["action"]]
@@ -2744,8 +2808,6 @@ class SwarmChatPage(QWidget):
             count = run.get("goal_image_count", 0)
             if count:
                 parts.append(f"<p align='right'><small>{count} {'image' if count == 1 else 'images'} sent to Lead</small></p>")
-            number = run['run_number']
-            timeline = self.engine.activity_timeline(number)
             if timeline:
                 current = run is self.runs[0] and run['status'] == 'running'
                 live = self.engine.live_thinking if current else lambda _: ''
@@ -2891,7 +2953,8 @@ class SwarmChatPage(QWidget):
         if not path:
             return
         file = QSaveFile(path)
-        trace = {key: value for key, value in record.items() if key not in ("can_retry", "selected_excerpt")}
+        trace = {key: value for key, value in record.items()
+                 if key not in ("can_retry", "selected_excerpt") and not key.startswith("_")}
         if record["pattern"] == "adaptive":
             version = 2
         else:

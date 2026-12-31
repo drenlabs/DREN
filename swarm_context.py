@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from history_context import excerpt, keywords, relevance, wire_size
+from history_context import excerpt, keywords, relevance
 
 
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -18,7 +18,9 @@ would you your goal task work agent assignment give compare find check review
 BOARD_BYTES = 1600
 PRIOR_BYTES = 960
 CONVERSATION_BYTES = 4096
-TURN_LIMIT = 64
+# Keep a safety bound on untrusted iterators independently of the ten live
+# inspector entries. The actual context window limits what reaches the model.
+TURN_LIMIT = 16384
 
 
 def _terms(text):
@@ -34,24 +36,42 @@ def clip_utf8(text, size):
     return raw[:size - 3].decode("utf-8", errors="ignore") + "…"
 
 
+def conversation_bytes(value):
+    """Charge for the escaped angle brackets in the coordinator's JSON prompt."""
+    payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    return len(payload) + 5 * (payload.count(b"<") + payload.count(b">"))
+
+
 def recent_conversation(turns, query="", *, budget=CONVERSATION_BYTES, stats=None):
     """Select from one eligible branch, newest first. Return chronological JSON rows."""
     turns = [{k: row[k] for k in ("user", "assistant", "clarifications", "tool_receipts") if k in row}
              for row in turns]
+    full_size = conversation_bytes(turns)
+    if full_size <= budget:
+        if stats is not None:
+            stats.update(available_turns=len(turns), included_turns=len(turns), omitted_turns=0,
+                         summarized_turns=0, retrieved_turns=max(0, len(turns) - 10),
+                         history_bytes=full_size if turns else 0,
+                         tool_receipts=sum(bool(row.get("tool_receipts")) for row in turns))
+        return turns[::-1]
+    # Rank only when this branch really exceeds the available window.
     terms = keywords(query)
-    budget = min(budget, CONVERSATION_BYTES)
-    # Reserve requests from the ten recent attempts. Search earlier text only
-    # for decisions and query matches, never as an additional block of history.
     recent = list(range(min(10, len(turns))))
     ranked = sorted(((relevance(turn["user"], turn.get("assistant", ""), terms), i)
                      for i, turn in enumerate(turns) if i >= 10), key=lambda item: -item[0])
-    older = [i for score, i in ranked if score][:4]
+    older = [i for score, i in ranked if score][:max(4, budget // 1024)]
+    if budget > CONVERSATION_BYTES:
+        # Include the start of a long thread and fill additional space in
+        # recency order. Leave enough room to keep both sides of each turn.
+        count = max(1, (budget - CONVERSATION_BYTES) // 256)
+        older = list(dict.fromkeys(older + [len(turns)-1] + list(range(10, min(10+count, len(turns))))))
+        older = [i for i in older if i >= 10]
     eligible = sorted(recent + older, reverse=True)
-    if wire_size([turns[i] for i in eligible]) <= budget:
+    if len(eligible) < len(turns) and conversation_bytes([turns[i] for i in eligible]) <= budget:
         full = [turns[i] for i in eligible]
         if stats is not None:
             stats.update(available_turns=len(turns), included_turns=len(full), omitted_turns=len(turns)-len(full),
-                         summarized_turns=0, retrieved_turns=len(older), history_bytes=wire_size(full) if full else 0,
+                         summarized_turns=0, retrieved_turns=len(older), history_bytes=conversation_bytes(full) if full else 0,
                          tool_receipts=sum(bool(row.get("tool_receipts")) for row in full))
         return full
     rows = {}
@@ -59,7 +79,7 @@ def recent_conversation(turns, query="", *, budget=CONVERSATION_BYTES, stats=Non
     for i in recent[:2] + older + recent[2:]:
         for limit in (160, 48):
             row = {"user": excerpt(turns[i]["user"], terms, limit)}
-            cost = wire_size(row) + (2 if rows else 0)
+            cost = conversation_bytes(row) + (2 if rows else 0)
             if cost <= remaining:
                 rows[i] = row
                 remaining -= cost
@@ -70,7 +90,7 @@ def recent_conversation(turns, query="", *, budget=CONVERSATION_BYTES, stats=Non
     for i in recent[:2] + older:
         if i in rows and turns[i].get("assistant"):
             brief = excerpt(turns[i]["assistant"], terms, 96)
-            cost = wire_size({**rows[i], "assistant": brief}) - wire_size(rows[i])
+            cost = conversation_bytes({**rows[i], "assistant": brief}) - conversation_bytes(rows[i])
             if cost <= remaining:
                 rows[i]["assistant"] = brief
                 remaining -= cost
@@ -90,12 +110,14 @@ def recent_conversation(turns, query="", *, budget=CONVERSATION_BYTES, stats=Non
             if isinstance(value, str):
                 # Keep room for the second-most-recent result as well.
                 ceiling = (1450 if key == "user" else 1150) if i < 2 else 520
+                if budget > CONVERSATION_BYTES:
+                    ceiling = max(ceiling, remaining // max(1, len(rows)))
                 limits = (ceiling, 800, 384, 160, 64)
                 choices = (excerpt(value, terms, size) for size in limits if size <= ceiling)
             else:
                 choices = (value,)
             for choice in choices:
-                extra = wire_size({**row, key: choice}) - wire_size(row)
+                extra = conversation_bytes({**row, key: choice}) - conversation_bytes(row)
                 if 0 <= extra <= remaining:
                     row[key] = choice
                     remaining -= extra
@@ -105,7 +127,7 @@ def recent_conversation(turns, query="", *, budget=CONVERSATION_BYTES, stats=Non
     if stats is not None:
         stats.update(available_turns=len(turns), included_turns=len(rows), omitted_turns=len(turns)-len(rows),
                      summarized_turns=sum(rows[i] != turns[i] for i in rows),
-                     retrieved_turns=sum(i >= 10 for i in rows), history_bytes=wire_size(selected) if rows else 0,
+                     retrieved_turns=sum(i >= 10 for i in rows), history_bytes=conversation_bytes(selected) if rows else 0,
                      tool_receipts=sum(bool(row.get("tool_receipts")) for row in selected))
     return selected
 

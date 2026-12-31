@@ -4,6 +4,7 @@ import json
 
 from chat_diagnostics import ACCESS_FOLLOWUP, ACTION_FOLLOWUP
 from local_tool_protocol import compact_tools
+from turn_wait import OPEN_SLEEP
 from question_card import QuestionCard
 from question_options import OPTION_SCHEMA, question_text, validate_options
 
@@ -47,13 +48,14 @@ def _unique(pairs):
 
 def visible_delta(pending, chunk):
     """Buffer the opening tag before it can reach the answer, including on cancellation."""
-    if not pending or not pending.get("allow_question"):
+    if not pending or not (pending.get("allow_question") or pending.get("allow_sleep")):
         return chunk
     prefix = pending.pop("_question_prefix", "") + chunk
     clean = prefix.lstrip()
-    if clean.startswith(_OPEN):
-        pending["_question_prefix"] = _OPEN
-    elif _OPEN.startswith(clean):
+    tags = (_OPEN, OPEN_SLEEP) if pending.get("allow_sleep") else (_OPEN,)
+    if clean.startswith(tags):
+        pending["_question_prefix"] = next(tag for tag in tags if clean.startswith(tag))
+    elif any(tag.startswith(clean) for tag in tags):
         pending["_question_prefix"] = prefix
     else:
         return prefix

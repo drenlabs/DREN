@@ -5,6 +5,7 @@ from PySide6.QtCore import (QEvent, QEasingCurve, QObject, QPoint, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
 
+from window_input import WindowInput
 from conversation_position import (DesktopPosition, owner_minimized, owner_rect,
                                    refresh_panel_areas, watch_panel_area, work_area)
 from conversation_snap import (DEFAULT_SIZE, DOCKS, SNAPS, EscapeGuard, ResizeHandle, SnapPreview,
@@ -210,7 +211,7 @@ class FloatingConversation(QObject):
         self._dock_size = QSize()
         self._snap_width = 0
         self.preview = None
-        self._escape = EscapeGuard(self)
+        self._escape = WindowInput(EscapeGuard(self))
         self._drag = None
         self._drag_icon = None
         self._drag_card = None
@@ -584,7 +585,7 @@ class FloatingConversation(QObject):
             else:
                 self._drag_card.hide()
                 self.card.setGeometry(self.window.rect())
-        QApplication.instance().removeEventFilter(self._escape)
+        self._escape.stop()
         if self.preview:
             self.preview.hide()
         if self.card:
@@ -827,7 +828,7 @@ class FloatingConversation(QObject):
             self._last_move = None
             point = self.position.rect().center() if self._replayed else self._point(event, obj)
             self._drag = point, self._global_rect(), False
-            QApplication.instance().installEventFilter(self._escape)
+            self._escape.start(obj)
             if obj is self.bubble:
                 screen = self._output(point)
                 frame = owner_rect(self.owner) if self.owner.isVisible() and not owner_minimized(self.owner) else None

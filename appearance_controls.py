@@ -184,14 +184,17 @@ class GlassIntensityPicker(GlassTabBar):
 
 
 class MotionSwitch(QCheckBox):
-    def __init__(self):
-        super().__init__("Motion")
-        self.setAccessibleName("Motion")
+    def __init__(self, title="Motion"):
+        super().__init__(title)
+        self.setAccessibleName(title)
         self.setToolTip("Animate theme changes and ambient lighting")
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(max(27, self.fontMetrics().height()+6))
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 48, self.height())
 
     def hitButton(self, point):
         return self.rect().contains(point)
@@ -199,6 +202,8 @@ class MotionSwitch(QCheckBox):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            painter.setOpacity(.5)
         painter.setPen(QColor(theme().colors["ink"]))
         painter.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, self.text())
         track = QRectF(self.width()-35, self.height()/2-9, 33, 18)

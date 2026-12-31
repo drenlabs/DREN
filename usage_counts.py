@@ -5,10 +5,12 @@ from pathlib import Path
 
 from PySide6.QtCore import (QEvent, QFileSystemWatcher, QLockFile, QObject, QSettings,
                             QStandardPaths, Qt, QTimer, QUrl)
+from PySide6.QtGui import QWindow
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QWidget
 
 from popup_widgets import GlassDialog
+from window_input import WindowInput
 
 
 ENDPOINT = "https://script.google.com/macros/s/AKfycbztQ5XiMtONh3VZb-3g_fvraIfPZvc-jVTvn6MuRulkCzkxqw9azZT8Ff5nlnhNYfmG9Q/exec"
@@ -84,7 +86,8 @@ class ActivityCounts(QObject):
         self.in_flight = QTimer(self, interval=250)
         self.in_flight.timeout.connect(self._refresh)
         self._settings_changed()
-        QApplication.instance().installEventFilter(self)
+        self._input = WindowInput(self)
+        self._input.start(window)
 
     def _settings_changed(self):
         # QSettings can replace the file atomically. Reattach to its new inode,
@@ -162,6 +165,13 @@ class ActivityCounts(QObject):
 
     def eventFilter(self, target, event):
         kind = event.type()
+        if kind != QEvent.WindowActivate and kind not in _INPUT:
+            return False
+        if isinstance(target, QWindow):
+            active = QApplication.activeWindow()
+            if active is None or active.windowHandle() is not target:
+                return False
+            target = active
         if (kind == QEvent.WindowActivate and isinstance(target, QWidget)
                 and target.isWindow() and self._owns_window(target)):
             self._settings_changed()

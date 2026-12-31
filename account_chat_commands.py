@@ -17,13 +17,14 @@ from ai_tools import agent_command_context, TOOL_TITLES, normalize_tool_runs
 from chat_diagnostics import ChatDiagnostics, EXPLICIT_OTHER, requested_diagnostic
 from codex_account_chat import (ACCOUNT_ACCESS_DETAIL, ACCOUNT_CHECKS, TAB_TITLES, TAB_TOOLS,
                                 account_access_options, account_checks, account_result_fits, account_tool_options,
-                                tool_demo_requested)
+                                available_account_tools, tool_demo_requested)
 from glass_theme import GlassFrame
 from local_tool_protocol import MACHINE_CHECK
 from popup_widgets import GlassMenu
 from search_tools import requested_web_query
 from swarm_access import OperatorCommandReview
 from swarm_commands import display_argv
+from session_activity import command_view
 from swarm_host_command import OperatorCommandTask, prepare_operator_command
 from widgets import label
 
@@ -254,7 +255,7 @@ class AccountChatCommands(QObject):
         names = names.difference({"search_documents"})
         if not requested_web_query(prompt):
             names = names.difference({"search_web"})
-        return names
+        return available_account_tools(names)
 
     def request_tool(self, token, name, arguments):
         self.refresh_grant()
@@ -294,7 +295,7 @@ class AccountChatCommands(QObject):
             if self.provider_token == token:
                 self._finish_local(str(error), "Tool unavailable")
             return
-        page.status.setText("Running " + self.question + "…")
+        page.status.clear()  # Active tools are shown above the composer.
         self.changed.emit()
 
     def _review_tab(self, token, name, arguments):
@@ -332,8 +333,11 @@ class AccountChatCommands(QObject):
             self.card = card
             self.changed.emit()
 
+    def owns_tool_result(self, run):
+        return bool(self.provider_token and self.tool_name and run["name"] == self.tool_name)
+
     def _tool_result(self, run):
-        if not self.tool_name or run["name"] != self.tool_name or not self.provider_token:
+        if not self.owns_tool_result(run):
             return
         if not self._request_current():
             self._finish_local("Tool access changed.", "Cancelled")
@@ -349,6 +353,8 @@ class AccountChatCommands(QObject):
             self._finish_local("The selected ChatGPT connection changed.", "Cancelled")
             return
         try:
+            if self._activity and (view := command_view(run)):
+                self._activity[0]["_command"] = view
             if self.tool_name in DEVICE_NAMES:
                 token = self.provider_token
                 run = hosted_result(self.page, run)
@@ -484,6 +490,8 @@ class AccountChatCommands(QObject):
         if not self.task or not self.card or self.card.token != token:
             return
         self.task = None
+        if self._activity and (view := command_view({"name": "host_run_command", "result": result})):
+            self._activity[0]["_command"] = view
         code = result.get("returncode")
         status = str(result.get("status", "failed")).replace("_", " ")
         text = "Exit " + str(code) if code is not None else status
@@ -495,6 +503,8 @@ class AccountChatCommands(QObject):
         self._deliver(text + ("\n" + output if output else ""), permission="operator")
 
     def _fixed_result(self, prompt, result, status):
+        if self._activity and (view := command_view(self.fixed.last_run)):
+            self._activity[0]["_command"] = view
         if status == "Terminal":
             self._deliver(result, permission="checks")
         else:

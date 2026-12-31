@@ -5,9 +5,10 @@ from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QPushButton, QSlider
+from PySide6.QtWidgets import QSlider
 
 from glass_theme import _alpha, scaled_px, theme
+from persistent_status import draw_infinity
 
 
 # Positions in a repeating 210 px field. The central lane stays clear for ticks.
@@ -27,7 +28,7 @@ for _tip in (QPointF(1, 0), QPointF(0, 1), QPointF(-1, 0), QPointF(0, -1)):
 
 
 class _StarField:
-    """Shared motion for the visible Qt controls, in logical pixels per second."""
+    """Motion for the visible rails, in logical pixels per second."""
 
     def _init_stars(self):
         self._stars = QTimer(self)
@@ -116,54 +117,6 @@ class _StarField:
                     x += 210
         p.restore()
 
-class ModelSummaryButton(QPushButton, _StarField):
-    """Leave the name readable and light only the spare space before the chevron."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self._init_stars()
-        theme().changed.connect(self._sync_stars)
-
-    def _track(self):
-        padding = self.height() * .5
-        start = self.fontMetrics().horizontalAdvance(self.text().replace("&&", "&")) + padding
-        return QRectF(start, 0, self.width()-start, self.height())
-
-    def _has_stars(self):
-        return self._track().width() > self.height()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._sync_stars()
-
-    def hideEvent(self, event):
-        self._stars.stop()
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        t = self._track()
-        if not self._has_stars() or not theme().intensity:
-            return
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            painter.setOpacity(theme().intensity)
-            # The light dissolves into glass at both ends, without a second rail.
-            for position, color in ((.35, "#7936ff"), (.69, "#fb399d")):
-                painter.save()
-                painter.translate(t.left() + t.width()*position, t.center().y())
-                painter.scale(t.width()*.34, t.height()*.5)
-                glow = QRadialGradient(0, 0, 1)
-                glow.setColorAt(0, _alpha(color, 152))
-                glow.setColorAt(1, _alpha(color, 0))
-                painter.setBrush(glow)
-                painter.drawEllipse(QPointF(), 1, 1)
-                painter.restore()
-            clip = QPainterPath()
-            clip.addRect(t)
-            self._paint_stars(painter, clip, t.adjusted(0, t.height()*.18, 0, -t.height()*.18))
-
 
 class EffortSlider(QSlider, _StarField):
     """Show a live preview while dragging. Commit only a released step or key press."""
@@ -172,7 +125,6 @@ class EffortSlider(QSlider, _StarField):
     def __init__(self, levels, labels, active, *, secondary=False):
         super().__init__(Qt.Horizontal)
         self.secondary = secondary
-        self.compact = not secondary
         self.levels = levels
         self.labels = labels
         self.setAccessibleName("Reasoning effort")
@@ -210,7 +162,8 @@ class EffortSlider(QSlider, _StarField):
         return QSize(self._px(100), self._px(40))
 
     def _track(self):
-        inset, height = self._px(5), self._px(18 if self.secondary else 22)
+        inset = self._px(5)
+        height = self._px(18 if self.secondary else 28 if self._persistent() else 22)
         return QRectF(inset, (self.height()-height)/2, self.width() - 2*inset, height)
 
     def _x(self, step):
@@ -258,7 +211,10 @@ class EffortSlider(QSlider, _StarField):
     def _has_stars(self):
         # The two settings have a dim field even at their first stop.
         # A disabled or unset reasoning control should stay still.
-        return self.secondary or self._position > 0
+        return self.secondary or self._position > 0 or self._persistent()
+
+    def _persistent(self):
+        return self.sliderPosition() < 0 and self._outside_level == "Persistent" and not self.isSliderDown()
 
     def _settle(self):
         self._shine.stop()
@@ -338,23 +294,78 @@ class EffortSlider(QSlider, _StarField):
         if not self.step_key(event.key()):
             event.ignore()  # Let the containing menu handle dismissal and traversal.
 
-    def _paint_level(self, painter, track, thumb, ink):
-        # The collapsed menu has no separate readout. Use the wider half
-        # of the rail while dragging and its center for an unset thumb.
-        font = painter.font()
-        font.setPixelSize(self._px(12))
-        font.setBold(True)
-        painter.setFont(font)
-        space = track.adjusted(self._px(6), 0, -self._px(6), 0)
-        filled = self._position >= 0 and thumb >= track.center().x()
-        if self._position >= 0:
-            if filled:
-                space.setRight(thumb - self._px(18))
-            else:
-                space.setLeft(thumb + self._px(18))
-        text = painter.fontMetrics().elidedText(self.accessibleDescription(), Qt.ElideRight, int(space.width()))
-        painter.setPen(QColor("white") if filled else QColor(ink))
-        painter.drawText(space, Qt.AlignCenter, text)
+    @staticmethod
+    def _ribbon(p, track, side, phase, strength):
+        """Two illuminated folds curling in from the ends, clear of the symbol."""
+        p.save()
+        p.translate(track.center())
+        # Reflect one end, with a different phase and tint on the far side.
+        p.scale(side * track.width()/2, side * track.height()/2)
+        rose = side < 0
+        color = "#ff329b" if rose else "#8e51ff"
+        light = "#ffc6f5" if rose else "#e3d2ff"
+        bend = sin(phase*2.6 + side*1.7)
+        lift = sin(phase*3.7 - side*.9)
+        for layer in range(2):
+            y = .46*bend + .84*layer - .56
+            curve = QPainterPath(QPointF(.07, .42 + .2*lift))
+            curve.cubicTo(.31, .95 - .27*bend, .44, y - 1.46, .73, y)
+            curve.cubicTo(.88, y + .76, .95, .56*lift, 1.05, -.52 + .48*layer)
+            edge = QLinearGradient(.07, 0, 1, 0)
+            edge.setColorAt(0, _alpha(color, 0))
+            edge.setColorAt(.32, _alpha(color, 44 * strength))
+            edge.setColorAt(.72 + .11*lift, _alpha(light, (188 - 55*layer) * strength))
+            edge.setColorAt(1, _alpha(color, 30 * strength))
+            fill = QPainterPath(curve)
+            fill.lineTo(1.05, 1.1)
+            fill.lineTo(.07, 1.1)
+            fill.closeSubpath()
+            veil = QLinearGradient(.07, 0, 1, 0)
+            veil.setColorAt(0, _alpha(color, 0))
+            veil.setColorAt(.58, _alpha(color, (152 - 43*layer)*strength))
+            veil.setColorAt(1, _alpha(color, 18*strength))
+            p.fillPath(fill, veil)
+            # The wider glint on the steep portion gives each fold depth.
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(edge, .067))
+            p.drawPath(curve)
+        p.restore()
+
+    def _paint_persistent(self, p, bed, t):
+        # Persistent is outside the finite stops. Clicking or dragging
+        # the rail still selects a real supported level.
+        p.save()
+        p.setClipPath(bed)
+        phase = self._elapsed / 2.6 if self._stars.isActive() else .16
+        strength = theme().intensity
+        fill = QLinearGradient(t.topLeft(), t.topRight())
+        for at, color in ((0, "#fe4b97"), (.16, "#d52097"), (.34, "#9026b9"),
+                          (.5, "#42096e"), (.67, "#7226cc"), (.88, "#7344fe"), (1, "#bc72ff")):
+            fill.setColorAt(at, QColor(color))
+        p.fillRect(t, fill)
+        if strength:
+            for side in (-1, 1):
+                self._ribbon(p, t, side, phase, strength)
+        self._paint_stars(p, bed, t)
+        center = t.center()
+        shadow = QRadialGradient(center, self._px(39))
+        shadow.setColorAt(0, _alpha("#200433", 206))
+        shadow.setColorAt(.45, _alpha("#280542", 135))
+        shadow.setColorAt(1, _alpha("#460361", 0))
+        p.fillRect(t, shadow)
+        glaze = QLinearGradient(t.topLeft(), t.bottomLeft())
+        for at, alpha in ((0, 175), (.13, 54), (.39, 0), (.77, 0), (1, 78)):
+            glaze.setColorAt(at, _alpha("#ffe8ff", alpha))
+        p.fillRect(t, glaze)
+        draw_infinity(p, center, self._px(21), phase)
+        rim = QLinearGradient(t.topLeft(), t.topRight())
+        for at, alpha in ((0, 115), (.19, 230), (.5, 68), (.78, 208), (1, 128)):
+            rim.setColorAt(at, _alpha("#fff1ff", alpha))
+        p.setClipping(False)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(rim, 1))
+        p.drawPath(bed)
+        p.restore()
 
     def paintEvent(self, event):
         c = theme().colors
@@ -385,8 +396,10 @@ class EffortSlider(QSlider, _StarField):
                 p.drawRoundedRect(t.adjusted(-4, -4, 4, 4), r+4, r+4)
                 p.setPen(Qt.NoPen)
 
+            if self._persistent():
+                self._paint_persistent(p, bed, t)
+                return
             x, y = self._x(max(0., self._position)), t.center().y()
-            readout = self.compact and (self.isSliderDown() or self._position < 0)
             if self._position >= 0:
                 # Keep the moving light inside the colored area, never across the menu.
                 shape = QPainterPath()
@@ -409,18 +422,15 @@ class EffortSlider(QSlider, _StarField):
                 light.setColorAt(0, _alpha("#f7dfff", 100 + 110*pulse))
                 light.setColorAt(1, _alpha("#e7c8ff", 0))
                 p.fillPath(shape, light)
-                if not readout:
-                    if self.secondary:
-                        self._paint_stars(p, bed, t, stop=x, offset=len(self.levels)*67)
-                    elif self._position > 0:
-                        self._paint_stars(p, shape, QRectF(t.left(), t.top(), x-r-t.left(), t.height()))
-                    else:
-                        # A quiet, static field marks the lowest reasoning stop.
-                        self._paint_stars(p, bed, t, stop=x)
-            if readout:
-                self._paint_level(p, t, x, c["ink"])
+                if self.secondary:
+                    self._paint_stars(p, bed, t, stop=x, offset=len(self.levels)*67)
+                elif self._position > 0:
+                    self._paint_stars(p, shape, QRectF(t.left(), t.top(), x-r-t.left(), t.height()))
+                else:
+                    # A quiet, static field marks the lowest reasoning stop.
+                    self._paint_stars(p, bed, t, stop=x)
             dot = self._px(2)
-            for i in range(0 if readout else len(self.levels)):
+            for i in range(len(self.levels)):
                 passed = self._position > i
                 p.setPen(QPen(_alpha("#351345", 168), 1))
                 p.setBrush(_alpha("white", 238) if passed else _alpha(c["ink"], 186))

@@ -84,6 +84,44 @@ def _program(argv):
     return name.removesuffix(".exe")
 
 
+def command_view(run):
+    """Local disclosure for a real process receipt, never an executable link.
+
+    A suggestion, permission request or missing process result isn't proof
+    that a command ran. Only keep a display string and outcome, never stdout.
+    """
+    if not run or run.get("name") not in ("host_run_command", "workspace_run_command", "run_command", "curl"):
+        return None
+    result = run.get("result") or {}
+    args = run.get("arguments") or {}
+    argv = run.get("_command_argv") or result.get("argv") or args.get("argv")
+    code = result.get("returncode")
+    http = result.get("status") if run.get("name") == "curl" else None
+    if (not isinstance(argv, (tuple, list)) or not argv or not all(isinstance(a, str) for a in argv)
+            or not argv[0] or (type(code) is not int and type(http) is not int
+                               and result.get("status") not in ("completed", "timed_out", "output_limit"))):
+        return None
+    return {**command_preview(argv),
+            "exit": f"HTTP {http}" if type(http) is int else f"Exit {code}" if type(code) is int else ""}
+
+
+def command_preview(argv):
+    """Apply exactly the receipt privacy rules to a command that just started."""
+    name = _program(argv)
+    masked = (name in _PRIVATE_PROGRAMS or any(
+        safe_text(arg, 4096) == _HIDDEN or _PRIVATE_FIELDS.search(arg) or "\n" in arg or "\t" in arg
+        or arg in {"-H", "-u", "-p", "-K", "-F", "-b", "-d"} or arg.startswith(("-H", "-u")) for arg in argv))
+    label = name if name in _COMMON_PROGRAMS else "command"
+    return {"program": label, "text": _HIDDEN if masked else display_argv(argv)}
+
+
+def preview_line(text):
+    """Mask a whole line before clipping so the visible tail cannot bypass filtering."""
+    if not text or _PRIVATE_FIELDS.search(text) or safe_text(text, 2048) == _HIDDEN:
+        return ""
+    return text.replace("\t", "  ").strip()[:480]
+
+
 class SessionActivity(QObject):
     changed = Signal()
 

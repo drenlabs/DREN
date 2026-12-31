@@ -2,10 +2,10 @@
 # Copyright (C) 2026 DREN contributors
 """Direct chat controls, separate from model-training and architecture tools."""
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit,
-    QPushButton, QSizePolicy, QStyleOptionMenuItem, QToolButton, QVBoxLayout, QWidgetAction,
+    QPushButton, QScrollArea, QSizePolicy, QStyleOptionMenuItem, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from widgets import label, number_box
@@ -400,8 +400,14 @@ class ComposerModelButton(QPushButton):
         y = area.center().y() + (metrics.ascent()-metrics.descent())/2 + travel*(1.-self._progress)
         painter.drawText(QPointF(x, y), caption)
         if suffix:
-            if self.isEnabled():
-                dark = QColor(theme().colors["ink"]).lightness() > 128
+            dark = QColor(theme().colors["ink"]).lightness() > 128
+            if self._variant == "Persistent":
+                left = x + metrics.horizontalAdvance(caption)
+                shade = QLinearGradient(left, y, left + max(1, metrics.horizontalAdvance(suffix)), y)
+                shade.setColorAt(0, QColor("#ff9ddd" if dark else "#ab186e"))
+                shade.setColorAt(1, QColor("#bc97ff" if dark else "#5e21c0"))
+                painter.setPen(QPen(shade, 1))
+            elif self.isEnabled():
                 painter.setPen(QColor("#c69aff" if dark else "#6c26ce"))
             painter.drawText(QPointF(x + metrics.horizontalAdvance(caption), y), suffix)
         painter.restore()
@@ -536,10 +542,21 @@ class ChatControls(GlassDialog):
     def __init__(self, profile, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Chat settings")
-        self.resize(640, 660)
+        self.resize(640, min(806, max(340, self.screen().availableGeometry().height() - 84)))
         self.updating = False
-        layout = QVBoxLayout(self)
-        layout.addWidget(label(self.windowTitle(), "ModelTitle"))
+        outer = QVBoxLayout(self)
+        outer.addWidget(label(self.windowTitle(), "ModelTitle"))
+        # Keep Done in reach on short desktops and at higher interface zoom.
+        viewport = QScrollArea()
+        viewport.setFrameShape(QScrollArea.NoFrame)
+        viewport.setWidgetResizable(True)
+        body = QWidget()
+        viewport.setWidget(body)
+        body.setAutoFillBackground(False)
+        viewport.viewport().setAutoFillBackground(False)
+        outer.addWidget(viewport, 1)
+        layout = self.fields = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 3, 0)
 
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -595,12 +612,12 @@ class ChatControls(GlassDialog):
         done = QPushButton("Done")
         done.setObjectName("Primary")
         done.clicked.connect(self.hide)
-        layout.addWidget(done)
+        outer.addWidget(done)
         self.set_profile(profile)
 
     def add_budgets(self, controls, budget_note):
-        self.layout().insertLayout(1, controls)
-        self.layout().insertWidget(2, budget_note)
+        self.fields.insertLayout(0, controls)
+        self.fields.insertWidget(1, budget_note)
 
     def notify(self, *_):
         if not self.updating:

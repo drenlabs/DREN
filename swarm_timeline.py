@@ -4,6 +4,8 @@ from html import escape
 from workspace_links import linked_text
 
 from swarm_commands import display_argv
+from chat_activity import terminal_mark
+from session_activity import command_view
 
 
 INLINE_TRACE_CHARS = 112
@@ -21,6 +23,7 @@ def thought_preview(text):
 
 class SwarmTimeline:
     def __init__(self):
+        self.tool_commands = {}
         self.entries = {}
         self.last_turn = {}
         self.recent_thought = {}
@@ -66,7 +69,7 @@ def paragraphs(text, indent=0, *, reply_index=None):
                    for i, part in enumerate(parts))
 
 
-def _command_block(row, number, index, indent, colors, expanded):
+def _command_block(row, number, index, indent, colors, expanded, *, finished=False):
     """Render the operator-visible process receipt. All output is escaped plain text."""
     status = row['status']
     authorization = row.get('authorization')
@@ -79,13 +82,26 @@ def _command_block(row, number, index, indent, colors, expanded):
     output = row.get('output', '')
     if row.get('command') == 'personal_context':
         output = 'Saved-notes lookup shared with the requesting agent.' if status == 'completed' else ''
+    # Leave reviews and streaming output visible. Once the turn finishes,
+    # retain a compact command disclosure, including for one-line checks.
+    receipt = command_view({"name": "run_command", "result": row}) if command and finished else None
+    if receipt:
+        command = receipt["text"]
+        if command == "Hidden for privacy":
+            output = ""
+        if status == 'completed':
+            state = receipt["program"]
+    compact = finished and status == 'completed' and bool(command)
     anchor = f"receipt-{number}-{index}"
-    parts = [f'<a name="{anchor}"></a><b>{escape(row["role"])}</b> &nbsp; '
-             f'<small style="color:{colors["muted"]}">{escape(state)}</small>']
+    parts = [f'<a name="{anchor}" href="receipt:{number}/{index}" style="text-decoration:none;color:{colors["muted"]}">'
+             f'{terminal_mark(colors["muted"])} &nbsp; <b>{escape(row["role"])}</b> &nbsp; '
+             f'{escape(state)} {"⌄" if expanded else "›"}</a>']
+    if compact and not expanded:
+        return f'<p style="margin:6px 0 6px {indent+18}px">{parts[0]}</p>'
     if authorization == 'hardware_for_run':
         parts.append('<small>Allowed for this goal</small>')
     if command:
-        parts.append(f'<code style="color:{colors["heading"]}">$ {lines(command)}</code>')
+        parts.append(f'<code style="color:{colors["heading"]}">{lines(command)}</code>')
     if output:
         preview = '\n'.join(output.splitlines()[:4])[:400]
         clipped = len(preview) < len(output.rstrip('\n'))
@@ -99,7 +115,7 @@ def _command_block(row, number, index, indent, colors, expanded):
         parts.append(lines(row['error']))
     if row.get('output_truncated'):
         parts.append('<small>Recorded output truncated</small>')
-    if clipped:
+    if clipped and not compact:
         label = 'Show less' if expanded else 'Show full output'
         parts.append(f'<a href="receipt:{number}/{index}">{label}</a>')
     if row.get('returncode') is not None:
@@ -162,6 +178,11 @@ def render_activity(run, timeline, live_thinking, colors, *, collapsed, recorded
                 status = 'Using tab'
             elif pending.get('agent') == role:
                 status = 'Awaiting your reply'
+            elif step.get('sleeping'):
+                status = 'Sleeping'
+            elif not trace and any(row.get("agent") == role and row.get("status") == "running"
+                                   for row in run.get("tool_history", ())):
+                continue  # The live action is already attributed to this role.
             else:
                 status = {'running': 'Working', 'waiting': 'Waiting for workers', 'pending': 'Queued'}.get(current_status, current_status.capitalize())
                 if status == 'Working' and run['pattern'] != 'adaptive' and step.get('output'):
@@ -170,6 +191,9 @@ def render_activity(run, timeline, live_thinking, colors, *, collapsed, recorded
                 continue
             final_role = 'lead' if run['pattern'] == 'adaptive' else 'editor'
             if current_status == 'completed' and role == final_role and not trace:
+                continue
+            if (run.get("_persistent") and status == "Working" and not trace
+                    and len(steps) == 1 and not step.get("output")):
                 continue
             label = ('<span style="font-size:17px;font-weight:600">Working</span>'
                      if status == "Working" else f'<small>{escape(status)}</small>')
@@ -205,7 +229,9 @@ def render_activity(run, timeline, live_thinking, colors, *, collapsed, recorded
                     parts.append(f'<p style="white-space:pre-wrap; margin:2px 0 8px {inset(role)}px">'
                                  f'<a name="{anchor}"></a>…</p>')
                 elif run['pattern'] != 'adaptive' or current_status == 'completed':
-                    parts.append(paragraphs(answer, inset(role)))
+                    from glass_theme import theme
+                    from reply_markup import reply_blocks
+                    parts.append(reply_blocks(answer, linked_text, indent=inset(role), zoom=theme().zoom_percent))
         elif kind in ('question', 'answer'):
             row = run['question_history'][key]
             if kind == 'question':
@@ -219,7 +245,8 @@ def render_activity(run, timeline, live_thinking, colors, *, collapsed, recorded
             row = run['command_history'][key]
             number = run['run_number']
             parts.append(_command_block(row, number, key, inset(row['agent']), colors,
-                                        (number, key) in expanded_receipts))
+                                        (number, key) in expanded_receipts,
+                                        finished=run.get("status") in ("completed", "cancelled", "limited", "failed")))
         elif kind == 'browser':
             row = run['browser_history'][key]
             role = row['agent']

@@ -2,6 +2,7 @@
 # Copyright (C) 2026 DREN contributors
 """Fixed, machine-local diagnostics for individually reviewed swarm requests."""
 from dataclasses import dataclass
+import codecs
 import json
 import re
 import os
@@ -182,6 +183,8 @@ class SwarmCommandRunner(QObject):
         super().__init__(parent)
         self._process = None
         self._command_id = ""
+        from turn_activity import ProcessPreview
+        self.preview = ProcessPreview()
         self.returncode = None
         self._output = bytearray()
         self._error = ""
@@ -209,7 +212,10 @@ class SwarmCommandRunner(QObject):
         if expected_argv is not None and (not isinstance(expected_argv, (tuple, list))
                                           or tuple(expected_argv) != command.argv):
             raise ValueError("The command changed after review. Request it again.")
+        from turn_activity import ProcessPreview
+        self.preview = ProcessPreview()
         binary, *args = command.argv
+        self._preview_decoder = codecs.getincrementaldecoder(self._output_encoding())("replace")
         process = QProcess(self)
         self._process, self._command_id = process, command_id
         self.returncode = None
@@ -240,6 +246,8 @@ class SwarmCommandRunner(QObject):
         def started():
             if self._process is process and self._error:
                 self._kill(process)
+            elif self._process is process and command_id != "personal_context":
+                self.preview.started(command.argv)
         process.started.connect(started)
         self._timer.start(TIMEOUT_MS)
         try:
@@ -257,6 +265,7 @@ class SwarmCommandRunner(QObject):
         data = bytes(process.read(space + 1))
         self._output.extend(data[:space])
         if data and not self._closed and self._command_id != "personal_context":
+            self.preview(self._preview_decoder.decode(data[:space]))
             self.output_changed.emit(self._command_id, self._decoded_output())
         if len(data) > space:
             self._abort("Command exceeded the output limit.")
@@ -295,9 +304,13 @@ class SwarmCommandRunner(QObject):
         if not self._closed:
             self.finished.emit(self._command_id, self._decoded_output(), error)
 
-    def _decoded_output(self):
+    @staticmethod
+    def _output_encoding():
         # Windows console utilities write in the OEM code page when redirected.
-        encoding = "oem" if sys.platform == "win32" and self._command_id != "personal_context" else "utf-8"
+        return "oem" if sys.platform == "win32" else "utf-8"
+
+    def _decoded_output(self):
+        encoding = "utf-8" if self._command_id == "personal_context" else self._output_encoding()
         return self._output.decode(encoding, errors="replace").strip()
 
     def cancel(self):

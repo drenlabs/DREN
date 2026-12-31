@@ -40,6 +40,8 @@ class _ToolTask(QRunnable):
         # Python/GUI ownership avoids deleting a runnable's QObject relay on a
         # pool thread while its queued completion is still being delivered.
         self.setAutoDelete(False)
+        from turn_activity import ProcessPreview
+        self.preview = ProcessPreview()
         self.token, self.registry, self.name = token, registry, name
         self.arguments, self.context, self.cancelled = arguments, context, cancelled
         self.signals = signals
@@ -50,10 +52,17 @@ class _ToolTask(QRunnable):
         try:
             if not self.cancelled.is_set():
                 self.context["_cancel_event"] = self.cancelled
+                if self.name in ("run_command", "curl"):
+                    self.context["_process_preview"] = self.preview
+                if self.name == "curl":
+                    self.context["_command_receipt"] = []
                 run["result"] = self.registry.execute(self.name, self.arguments, self.context)
         except Exception as error:
             run["error"] = str(error)[:1000] or type(error).__name__
         run["seconds"] = monotonic() - start
+        if self.name == "curl" and self.context.get("_command_receipt"):
+            # An ephemeral UI receipt. Never part of the result given to a model.
+            run["_command_argv"] = self.context["_command_receipt"]
         # Cancelled jobs still report completion so their GUI-held references
         # are released. The runner discards their results by token.
         try:

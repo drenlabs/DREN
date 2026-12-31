@@ -611,7 +611,7 @@ def append_sources(text, report):
     return text.rstrip() + f"\n\n**{label}**\n" + "\n".join(lines)
 
 
-def inline_sources(text, accent):
+def inline_sources(text, accent, *, layout=None):
     """Return escaped paragraphs for a saved research reply, or None for ordinary text.
 
     Copy, history and export retain the Markdown bibliography. The transcript
@@ -650,5 +650,8 @@ def inline_sources(text, accent):
                       f'<small>{escape(host)}{note}</small></a>')
     if coverage:
         body += "\n\n" + coverage
-    return [re.sub(r"\[(R\d+)\]", lambda m: links[m[1]], part)
-            for part in emphasized(body).split("\n\n")]
+    def cite(part):
+        return re.sub(r"\[(R\d+)\]", lambda m: links[m[1]], emphasized(part))
+    if layout:
+        return layout(body, cite)
+    return cite(body).split("\n\n")

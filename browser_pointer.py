@@ -4,9 +4,9 @@ import json
 import weakref
 
 import shiboken6
-from PySide6.QtCore import QPoint, QPointF, Qt, QTimer, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QApplication, QWidget
 
 from glass_theme import theme, PINK
 
@@ -31,7 +31,10 @@ MAP_CONTROLS = r"""
         const info=visible(el);
         if (!info) continue;
         targets.push({el,info});
-        controls.push({id:targets.length,label:info.label,kind:info.kind});
+        // A nested nav is still part of its surrounding header or footer.
+        const region=landmark(el.closest('footer,header,[role="contentinfo" i],[role="banner" i]') ||
+                              el.closest('nav,[role="navigation" i]'));
+        controls.push({id:targets.length,label:info.label,kind:info.kind,region});
     }
     globalThis.drenPage={targets,visible,href:location.href};
 """
@@ -42,6 +45,31 @@ _INTERACT = r"""
 (() => {
     const page=globalThis.drenPage, command=COMMAND;
     if(!page || document.visibilityState!=='visible' || location.href!==page.href) return '';
+    if (command.verifyEdge) {
+        // Check the same scroller on a later frame, after layout and scroll handlers.
+        // Only follow new content at the bottom, never fight a user's scroll.
+        const edge=page.edge;
+        if(!edge || !edge.area.isConnected || !edge.area.clientHeight) return '';
+        const {area,x,y}=edge;
+        const target=command.scroll>0 ? Math.max(0,area.scrollHeight-area.clientHeight) : 0;
+        if (Math.abs(area.scrollTop-target)<=1) {
+            globalThis.drenPage=null;
+            return JSON.stringify({x,y,reached:true});
+        }
+        // Qt may reclaim the permission row between the read and the
+        // scroll. Chrome clamps the original position to the taller view.
+        const clamped=Math.max(0,edge.height-area.clientHeight);
+        const stayed=Math.abs(area.scrollTop-edge.target)<=1 || Math.abs(area.scrollTop-clamped)<=1;
+        if (target>edge.target && stayed && command.retry) {
+            edge.target=target;
+            edge.height=area.scrollHeight;
+            area.scrollTo({top:target,behavior:'instant'});
+            return JSON.stringify({x,y,settling:true});
+        }
+        globalThis.drenPage=null;
+        return JSON.stringify({x,y,reached:false});
+    }
+    if (page.edge) return '';
     if (command.scroll) {
         // Many document viewers and app shells scroll a central article
         // inside a fixed viewport. Choose the largest visible scroll surface
@@ -63,7 +91,13 @@ _INTERACT = r"""
                 }
             }
         }
-        if (!area) return '';
+        if (!area || !area.clientHeight) return '';
+        if (command.edge) {
+            const target=command.scroll>0 ? Math.max(0,area.scrollHeight-area.clientHeight) : 0;
+            globalThis.drenPage={href:page.href,edge:{area,x,y,target,height:area.scrollHeight}};
+            area.scrollTo({top:target,behavior:'instant'});
+            return JSON.stringify({x,y,settling:true});
+        }
         const before=area.scrollTop;
         const step=Math.max(1,Math.round(Math.min(area.clientHeight,innerHeight)*.72));
         area.scrollBy({top:step*command.scroll,behavior:'instant'});
@@ -111,6 +145,21 @@ class TabPointer(QWidget):
         self.timeout.stop()
         self.slide.stop()
         self.hide()
+
+    def hover(self, x, y):
+        """Deliver a button-free move inside this renderer, never to the OS."""
+        view = self.parentWidget()
+        surface = view.focusProxy()
+        if not surface or not view.isAncestorOf(surface) or not surface.isVisible():
+            return False
+        pos = QPointF(x, y) * view.zoomFactor()
+        local = surface.mapFrom(view, pos)
+        if not surface.rect().contains(local.toPoint()):
+            return False
+        event = QMouseEvent(QEvent.MouseMove, local, view.mapTo(view.window(), pos),
+                            view.mapToGlobal(pos), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(surface, event)
+        return True
 
     def point(self, x, y, hold=False):
         self.timeout.stop()

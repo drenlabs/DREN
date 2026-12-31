@@ -7,7 +7,8 @@ from question_options import OPTION_SCHEMA
 from PySide6.QtCore import QObject, Signal
 
 from package_tools import package_failed, requested_package
-from device_tools import CONTEXT_TOOL_NAMES, DEVICE_NAMES, device_instructions, named_device_request, note_request_schema
+from device_tools import (CONTEXT_TOOL_NAMES, DEVICE_NAMES, device_instructions,
+                          direct_curl_request, named_device_request, note_request_schema)
 from access_catalog import registry_options
 from ai_tools import MAX_TOOL_RUNS, TAB_DEFINITIONS, TOOL_TITLES, ToolRegistry
 from ai_tools_view import ToolRunner
@@ -117,7 +118,11 @@ class SwarmTools(QObject):
             if not any(entry["agent"] == role for entry in self.history):
                 prefix = r"(?i)^\s*(?:please\s+)?(?:use|call|run)\s+(?:the\s+)?(?:dren['’]s\s+)?"
                 for name in self.read_only:
-                    if re.match(prefix + rf"(?:{name}|{re.escape(TOOL_TITLES[name])})\b", assignment):
+                    if name == "curl":
+                        requested = direct_curl_request(assignment)
+                    else:
+                        requested = re.match(prefix + rf"(?:{name}|{re.escape(TOOL_TITLES[name])})\b", assignment)
+                    if requested:
                         self.requested[role] = name
                         messages[0]["content"] += f" The assignment requests {name}. Supply its exact inputs now."
                         break
@@ -201,7 +206,7 @@ class SwarmTools(QObject):
             return {"type": "object", "properties": {"path": {"type": "string"}}, "additionalProperties": False}
         return self.read_only[name]
 
-    def action_schema(self, role, commands, goal, *, browser=False, research=()):
+    def action_schema(self, role, commands, goal, *, browser=False, research=(), sleep=False):
         """Ollama should generate an action, not echo the entire input object."""
         def branch(action, **fields):
             props = {"action": {"const": action}, **fields}
@@ -223,6 +228,9 @@ class SwarmTools(QObject):
             if goal.free_turns(role) > 0:
                 choices.append(branch("continue", note=text))
             return {"oneOf": choices}
+        if sleep:
+            from turn_wait import SECONDS
+            choices.append(branch("sleep", seconds=SECONDS))
         if research:
             query = {"const": ""} if "site" in research else {"type": "string", "maxLength": 400}
             choices.append(branch("research", source={"enum": list(research)}, query=query))
@@ -230,7 +238,7 @@ class SwarmTools(QObject):
             target = {"type": "integer", "minimum": 1, "maximum": 24}
             choices.extend([branch("open_url", url=text), branch("read_tab"),
                             branch("point_tab", target=target), branch("click_tab", target=target),
-                            branch("scroll_tab", direction={"enum": ["up", "down"]})])
+                            branch("scroll_tab", direction={"enum": ["up", "down", "top", "bottom"]})])
         if role in self.offered:
             general = sorted(self.names - TAB_DEFINITIONS.keys())
             if general:
@@ -375,6 +383,19 @@ class SwarmTools(QObject):
             run = {"result": {"status": "requires_review", "message": "Review the proposal in DREN before applying it."}}
         self._done(entry, run)
 
+    def record_command(self, entry, run):
+        """Pin a local-only disclosure to the exact live call, outside the exported snapshot."""
+        from session_activity import command_view
+        if not (view := command_view(run)):
+            return
+        engine = self.parent()
+        timeline = engine.activity_timeline(engine._run_number) if engine else None
+        if timeline:
+            for index, row in enumerate(self.history):
+                if row is entry:
+                    timeline.tool_commands[index] = view
+                    break
+
     def _done(self, entry, run):
         if self.pending is not entry:
             return
@@ -382,6 +403,7 @@ class SwarmTools(QObject):
         if not run.get("error") and not self.access_current():
             run = {"error":"Swarm permissions changed. The result was discarded.", "result":{}}
         role = entry["agent"]
+        self.record_command(entry, run)
         result = run.get("result", {})
         entry["status"] = ("failed" if run.get("error") or package_failed(entry["name"], result) or (entry["name"] == "run_command"
                             and result.get("status") != "completed") else "awaiting review"

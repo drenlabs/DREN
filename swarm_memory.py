@@ -32,6 +32,8 @@ class Memory:
     warm_context: bool = False
     # An explicit CPU policy should not hide a usable GPU in the mode picker.
     gpu_present: bool = False
+    context_limit: int | None = None
+    warm_tokens: int | None = None
 
 
 def _bytes(value):
@@ -78,9 +80,11 @@ def context_info(payload):
     arch = info.get("general.architecture") if isinstance(info, dict) else None
     if not isinstance(arch, str) or not arch:
         return {}
-    fields = ("block_count", "embedding_length", "full_attention_interval", "attention.head_count",
+    fields = ("block_count", "context_length", "embedding_length", "full_attention_interval", "attention.head_count",
               "attention.head_count_kv", "attention.key_length", "attention.value_length")
     result = {"general.architecture": arch}
+    if type(info.get("general.parameter_count")) is int:
+        result["general.parameter_count"] = info["general.parameter_count"]
     for suffix in fields:
         key = f"{arch}.{suffix}"
         if key in info:
@@ -211,5 +215,8 @@ def snapshot(data, *, model=None, local_path="", remote=False):
                 (_bytes(runtime.get("context_length")) or 0) >= 8192)
     rows = [row for row in data.get("gpus") or () if isinstance(row, dict)]
     gpu_present = not unified and bool(_visible(rows) if local_path else rows)
+    info = context_info(model)
+    limit = _bytes(info.get(info.get("general.architecture", "") + ".context_length"))
     return Memory(available, total, gpu_free, gpu_total, _bytes(model.get("size")) or None,
-                  resident, unified, context or None, 0 if unified else resident_gpu, warm, gpu_present)
+                  resident, unified, context or None, 0 if unified else resident_gpu, warm, gpu_present,
+                  limit or None, _bytes(runtime.get("context_length")) if warm else None)

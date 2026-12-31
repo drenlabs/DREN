@@ -36,7 +36,16 @@ _VISIBLE_CONTENT = r"""
         'embed,canvas,svg,math,[hidden],[inert],[contenteditable],[aria-hidden="true" i],' +
         '[role="textbox"],[role="searchbox"],[role="combobox"]';
     const range = document.createRange();
-    let deadline, nodes, remaining;
+    let deadline, nodes, remaining, pageText;
+    // Use a fixed vocabulary for rendered landmarks. Never copy names or
+    // attributes chosen by the page into the browser's control metadata.
+    function landmark(node) {
+        if (!node) return '';
+        if (node.matches('footer,[role="contentinfo" i]')) return 'footer';
+        if (node.matches('header,[role="banner" i]')) return 'header';
+        if (node.matches('nav,[role="navigation" i]')) return 'navigation';
+        return '';
+    }
     function paintedText(node) {
         const owner = node.parentElement;
         const style = getComputedStyle(owner);
@@ -96,11 +105,20 @@ _VISIBLE_CONTENT = r"""
         }
         if (!parts.length) return '';
         const inner = parts.join(pre ? '' : structure ? '\n' : ' ');
+        if (pageText && !pre) {
+            const region = landmark(node);
+            if (region) {
+                const name = region[0].toUpperCase() + region.slice(1);
+                remaining -= 2 * name.length + 9;
+                return '\n[' + name + ']\n' + inner + '\n[/' + name + ']\n';
+            }
+        }
         if (!structure || !tags.has(tag)) return inner;
         remaining -= 2 * tag.length + 5;
         return '<' + tag + '>' + inner + '</' + tag + '>';
     }
     function snapshot(root, timeLimit, nodeLimit, textLimit) {
+        pageText = !structure && root === document.body;
         deadline = performance.now() + timeLimit;
         nodes = nodeLimit;
         remaining = textLimit;
@@ -722,7 +740,10 @@ class LocalBrowserPane(QFrame):
         self.page_targets = fields.get("controls", [])
         text = fields.get("text", "").strip()
         if self.page_targets:
-            targets = "\n".join(f'[{row["id"]}] <{row["kind"]}> {row["label"]}' for row in self.page_targets)
+            targets = "\n".join(
+                f'[{row["id"]}] <{row["kind"]}> {row["label"]}'
+                + (f' ({row["region"]})' if row.get("region") else "")
+                for row in self.page_targets)
             text = "Visible elements\n" + targets + "\n\n" + text
         return text
 

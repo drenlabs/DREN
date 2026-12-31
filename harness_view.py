@@ -32,13 +32,15 @@ class _ActionTask(QRunnable):
     def __init__(self, token, request, cancelled, signals):
         super().__init__()
         self.setAutoDelete(False)
+        from turn_activity import ProcessPreview
         self.token, self.request, self.cancelled, self.signals = token, request, cancelled, signals
+        self.preview = ProcessPreview(lambda text: self.signals.output.emit(self.token, text))
     def run(self):
         from harness_process import execute_approved_action
         started = time.monotonic()
         try:
             result = execute_approved_action(self.request, self.cancelled,
-                                             on_output=lambda text: self.signals.output.emit(self.token, text))
+                                             on_output=self.preview)
             value = {'result':result, 'seconds':time.monotonic()-started}
         except Exception as error:
             value = {'result':{}, 'error':str(error)[:2000] or type(error).__name__, 'seconds':time.monotonic()-started}
@@ -157,6 +159,7 @@ class LocalOperator(QObject):
 
 
 class HarnessPanel(QWidget):
+    action_started = Signal()
     changed = Signal()
     busy_changed = Signal(bool)
     stop_requested = Signal()
@@ -511,6 +514,7 @@ class HarnessPanel(QWidget):
         self.stop_button.setVisible(not handoff)
         self.stop_button.setEnabled(not handoff)
         self.details_button.setChecked(not handoff)
+        self.action_started.emit()
         QThreadPool.globalInstance().start(task)
         return True
 

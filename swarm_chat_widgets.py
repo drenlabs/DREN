@@ -278,6 +278,7 @@ class GoalTranscript(QTextBrowser):
         self.thought_text = {}
         self.answer_blocks = {}
         self.answer_text = {}
+        self.answer_styles = {}
         self._first_show = True
         self.pop = _BubblePop(self)
         self.viewport().setGraphicsEffect(self.pop)
@@ -321,6 +322,7 @@ class GoalTranscript(QTextBrowser):
         self.thought_text.clear()
         self.answer_blocks.clear()
         self.answer_text.clear()
+        self.answer_styles.clear()
         if not markup:
             self.clear()
             return
@@ -417,12 +419,12 @@ class GoalTranscript(QTextBrowser):
         edit.beginEditBlock()
         try:
             self._write_blocks(thoughts, self.thought_blocks, self.thought_text)
-            self._write_blocks(answers, self.answer_blocks, self.answer_text)
+            self._write_blocks(answers, self.answer_blocks, self.answer_text, self.answer_styles)
         finally:
             edit.endEditBlock()
 
     @staticmethod
-    def _write_blocks(values, blocks, cache):
+    def _write_blocks(values, blocks, cache, styles=None):
         for key, text in values.items():
             previous = cache.get(key)
             if previous == text:
@@ -434,13 +436,20 @@ class GoalTranscript(QTextBrowser):
             if previous and text.startswith(previous):
                 cursor.movePosition(QTextCursor.EndOfBlock)
                 changed = text[len(previous):]
-                if previous.endswith('\r') and changed.startswith('\n'):
+                if styles is None and previous.endswith('\r') and changed.startswith('\n'):
                     changed = changed[1:]
             else:
                 cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
                 changed = text
             # Keep multiline text in its own paragraph, even if CRLF spans two packets.
-            cursor.insertText(changed.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\u2028').replace('\u2029', '\u2028'))
+            if styles is None:
+                cursor.insertText(changed.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\u2028').replace('\u2029', '\u2028'))
+            else:
+                from reply_markup import LiveBlocks
+                if not previous or not text.startswith(previous) or key not in styles:
+                    cursor.removeSelectedText()
+                    styles[key] = LiveBlocks(cursor.charFormat(), theme().zoom_percent, newline="\u2028")
+                styles[key].write(cursor, changed)
             cache[key] = text
 
     def _fit_bubbles(self):

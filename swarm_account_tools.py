@@ -27,6 +27,8 @@ class SwarmAccountTools(QObject):
         self.runner.result.connect(self._result)
         self.fixed = ChatDiagnostics(self, page.review_slot)
         self.fixed.completed.connect(self._measured)
+        self.runner.busy_changed.connect(page.turn_activity.refresh)
+        self.fixed.changed.connect(page.turn_activity.refresh)
         self.operator_finished.connect(self._operator_result)
         self.client = self.token = self.card = self.entry = self.operator = None
         self.pending_weight = False
@@ -104,6 +106,7 @@ class SwarmAccountTools(QObject):
 
     def _measured(self, prompt, output, status):
         if self.token and status == "Terminal":
+            self.page.engine.tools.record_command(self.entry, self.fixed.last_run)
             self._deliver(output)
         elif self.token:
             self._answer(self.token, False)
@@ -188,6 +191,7 @@ class SwarmAccountTools(QObject):
         self._display_result(run)
 
     def _display_result(self, run):
+        self.page.engine.tools.record_command(self.entry, run)
         result = run.get("result", {})
         status = result.get("status")
         failed = (bool(run.get("error")) or package_failed(self.entry["name"], result)
@@ -208,10 +212,12 @@ class SwarmAccountTools(QObject):
             return
         self.operator = OperatorCommandTask(request, self.operator_finished)
         self.card.set_running()
+        self.page.turn_activity.refresh()
         QThreadPool.globalInstance().start(self.operator)
 
     def _operator_result(self, token, result):
         if self.token == token and self.operator:
+            self.page.engine.tools.record_command(self.entry, {"name": "host_run_command", "result": result})
             self.operator = None
             self._display_result({"result": {key: result[key] for key in
                                   ("status", "output", "message", "returncode", "output_truncated") if key in result}})

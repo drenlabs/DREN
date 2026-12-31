@@ -14,6 +14,7 @@ from glass_theme import _mix, _rgba, theme
 from live_assist import _STOP_COMMANDS
 import live_desktop
 from live_glass import ChatModelLabel, live_action_fill, paint_live_sheet
+from window_input import WindowInput
 from motion_widgets import GlassTabBar
 from popup_widgets import GlassMenu
 from swarm_chat_widgets import SwarmIconButton
@@ -93,6 +94,7 @@ class LiveChatSheet(QWidget):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
+        self._input_watch = WindowInput(self)
         self.anchor = page.live_button
         self.anchor.clicked.connect(self.toggle)
         self.setObjectName("LiveChat")
@@ -350,7 +352,7 @@ class LiveChatSheet(QWidget):
         self.raise_()
         self.command.setFocus(Qt.OtherFocusReason)
         self._refresh()
-        QApplication.instance().installEventFilter(self)
+        self._input_watch.start(self.page, self.page.prompt.viewport(), self.anchor, self.microphone, self.command)
         if theme().motion and theme().intensity:
             self._opacity.setEnabled(True)
             self._reveal.start()
@@ -372,7 +374,7 @@ class LiveChatSheet(QWidget):
         self._reveal.stop()
         self._opacity.setEnabled(False)
         self._backdrop = QPixmap()
-        QApplication.instance().removeEventFilter(self)
+        self._input_watch.stop()
         super().hideEvent(event)
 
     def eventFilter(self, watched, event):
@@ -389,8 +391,9 @@ class LiveChatSheet(QWidget):
             self.anchor.setFocus()
             # The desktop session owns Escape as its emergency stop.
             return not self.active
-        elif kind == QEvent.MouseButtonPress and not QApplication.activePopupWidget() and isinstance(watched, QWidget):
-            if watched is not self.anchor and not self.rect().contains(self.mapFromGlobal(event.globalPosition().toPoint())):
+        elif kind == QEvent.MouseButtonPress and not QApplication.activePopupWidget():
+            at = event.globalPosition().toPoint()
+            if not any(w.rect().contains(w.mapFromGlobal(at)) for w in (self.anchor, self)):
                 self.hide()
         return super().eventFilter(watched, event)
 

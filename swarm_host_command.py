@@ -27,11 +27,13 @@ class OperatorCommandTask(QRunnable):
         super().__init__()
         self.request = request
         self.finished = finished
+        from turn_activity import ProcessPreview
         self.cancelled = Event()
+        self.preview = ProcessPreview()
 
     def run(self):
         try:
-            result = execute_approved_action(self.request, self.cancelled)
+            result = execute_approved_action(self.request, self.cancelled, on_output=self.preview)
         except Exception as error:
             result = {"status": "failed", "message": str(error) or type(error).__name__}
         if not self.cancelled.is_set():
