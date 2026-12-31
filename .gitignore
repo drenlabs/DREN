@@ -1,0 +1,36 @@
+# Python and local development
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private settings and local data
+.env
+.env.*
+runtime.json
+*.key
+*.pem
+*.sqlite*
+*.db
+*.log
+*.gguf
+*.safetensors
+*.pt
+*.pth
+/models/
+/checkpoints/
+/sessions/
+
+# Generated output
+/unsloth_compiled_cache/
+/build/
+/dist/
+/smoke.png

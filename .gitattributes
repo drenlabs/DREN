@@ -1,0 +1,6 @@
+# Preserve the release bytes on checkout, including CRLF in the Windows launchers.
+* text=auto eol=lf
+*.cmd -text
+*.png binary
+*.ico binary
+*.gif binary
