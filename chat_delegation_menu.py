@@ -59,17 +59,60 @@ class DelegationMenu:
         self._epoch = 0
         self.reset()
 
-    def reset(self):
+    def reset(self, policy=None):
         self._epoch += 1
         self.limit = 4
         self._choices = None  # Follow Chat. An empty set is explicitly off.
         self.menu.close()
+        if policy is None:
+            return
+        self._choices = set()
+        limit = policy.get("limit") if isinstance(policy, dict) else None
+        if type(limit) is not int or limit not in _LIMITS:
+            self.limit = 1
+            return
+        self.limit = limit
+        choices = policy.get("choices")
+        if choices == "follow":
+            self._choices = None
+        elif isinstance(choices, list) and choices:
+            self._choices = {key for key, tag in self._available().items()
+                             if not self._external(tag) and list(key[:2]) in choices}
+
+    def history_policy(self):
+        """Remember restrictions, never external destinations, credentials or approvals."""
+        if self._choices is None:
+            return None if self.limit == 4 else {"limit": self.limit, "choices": "follow"}
+        choices = []
+        if self._choices:
+            choices = sorted(list(key[:2]) for key, tag in self._available().items()
+                             if key in self._choices and not self._external(tag))
+        return {"limit": self.limit, "choices": choices}
+
+    def park(self):
+        # These opaque credential versions are valid only within this process.
+        if self._choices:
+            return self._key(self.page.tag), frozenset(self._choices)
+
+    def resume(self, parked):
+        if parked:
+            main, choices = parked
+            self._choices = set(choices).intersection(self._available()) if main == self._key(self.page.tag) else set()
+
+    def _changed(self):
+        if self.page.session_history:
+            self.page.session_history.schedule()
+
+    def _external(self, tag):
+        return bool(tag.get("backend") == "api" or tag.get("remote_model") or tag.get("remote_host")
+                    or tag.get("_unverified") or tag["name"].lower().endswith((":cloud", "-cloud"))
+                    or (tag.get("backend") != "local" and not loopback_url(self.page.ollama_client.endpoint)))
 
     def _before_open(self):
         self.menu.menuAction().setEnabled(not self.page.busy)
 
     def _key(self, tag):
-        if not isinstance(tag, dict) or not tag.get("name"):
+        if not isinstance(tag, dict) or not isinstance(tag.get("name"), str) or not tag["name"]:
             return None
         backend = tag.get("backend", "ollama")
         if backend not in ("api", "ollama", "local") or (backend != "api" and tag.get("api_profile")):
@@ -87,7 +130,12 @@ class DelegationMenu:
                 store = self.page.provider_store
                 marker = getattr(store, "credential_version", None)
                 return route, profile.get("account_ref"), marker(profile["id"]) if marker else None
-            return route, str(tag.get("digest", "")), tag.get("remote_host"), tag.get("remote_model")
+            details = self.page._model_details if tag is self.page.tag and backend == "ollama" else {}
+            host = tag.get("remote_host") or details.get("remote_host") or ""
+            model = tag.get("remote_model") or details.get("remote_model") or ""
+            if not isinstance(host, str) or not isinstance(model, str):
+                return None
+            return route, str(tag.get("digest", "")), host, model, bool(tag.get("_unverified"))
         except (AttributeError, KeyError, TypeError, ValueError):
             return None
 
@@ -111,15 +159,15 @@ class DelegationMenu:
 
     def selected(self):
         """Resolve live destinations in catalog order. Never substitute a missing choice."""
-        if self._choices is None:
-            tag = self.page.tag
-            key = self._key(tag)
-            if key is None or (tag.get("backend") == "api" and key not in self._available()):
-                return []
-            return [tag]
-        if not self._choices:
+        if self._choices is not None and not self._choices:
             return []
-        return [tag for key, tag in self._available().items() if key in self._choices]
+        available = self._available()
+        main = self._key(self.page.tag)
+        if main not in available:
+            return []  # The parent too may have been replaced during a worker request.
+        if self._choices is None:
+            return [available[main]]
+        return [tag for key, tag in available.items() if key in self._choices]
 
     def _scope(self):
         return self._epoch, self.page.active_session_id, self._key(self.page.tag)
@@ -135,17 +183,19 @@ class DelegationMenu:
             return
         main = self._key(self.page.tag)
         endpoint = self.page.ollama_client.endpoint
-        external = (tag.get("backend") == "api" or tag.get("remote_model") or tag.get("remote_host")
-                    or tag["name"].lower().endswith((":cloud", "-cloud")) or not loopback_url(endpoint))
-        if key != main and external:
+        if key != main and self._external(tag):
             profile = tag.get("api_profile", {})
             provider = _provider_label(profile) if profile else "Ollama"
-            route = profile.get("base_url", endpoint)
+            route = profile.get("base_url", tag.get("remote_host") or endpoint)
             model = profile.get("model", tag["name"])
+            if tag.get("remote_model"):
+                model += " → " + tag["remote_model"]
+            detail = ("Ollama may forward this assignment to a remote model. "
+                      if tag.get("_unverified") or tag.get("remote_host") or tag.get("remote_model") else "")
             self.menu.close()
             self.page.attach_menu.close()
             if not _review(self.page, f"Allow {provider} for subagents?",
-                           "Chat can send assigned tasks to this model in this conversation. "
+                           detail + "Chat can send assigned tasks to this model in this conversation. "
                            "API calls may cost extra.", "Allow model", preview=f"{model}\n{route}".strip()):
                 return
             if scope != self._scope() or self.page.busy or key not in self._available():
@@ -178,10 +228,13 @@ class DelegationMenu:
         def mode(value):
             if scope == self._scope() and not self.page.busy:
                 self._choices = value
+                self._changed()
             refresh()
 
         def choose(key):
             self._choose(key, scope)
+            if scope == self._scope():
+                self._changed()
             refresh()
 
         follow.triggered.connect(lambda: mode(None))
@@ -208,6 +261,7 @@ class DelegationMenu:
         def set_limit(n):
             if scope == self._scope() and not self.page.busy:
                 self.limit = n
+                self._changed()
 
         for number in _LIMITS:
             action = limits.addAction(str(number))

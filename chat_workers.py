@@ -8,7 +8,7 @@ from time import monotonic
 from PySide6.QtCore import QTimer
 
 from chat_controls import chat_model_title
-from chat_delegation import CLOSE, OPEN, Delegation, function_frame, instructions, parse_request, result_message
+from chat_delegation import CLOSE, OPEN, Delegation, fit_reports, instructions, parse_request, result_message
 from ollama_chat import OllamaChatClient
 from provider_chat import ProviderChatClient
 
@@ -18,6 +18,10 @@ def _identity(page, tag):
     version = getattr(page.provider_store, "credential_version", None)
     return (page.model_identity(tag), tag.get("digest"), profile.get("account_ref"),
             version(profile["id"]) if profile and version else None)
+
+
+def _capabilities(tag):
+    return (tag.get("tools_supported"), tag.get("thinking_supported"), tag.get("thinking_required"))
 
 
 def _label(tag):
@@ -81,8 +85,8 @@ class ChatWorkers:
                 or p._stopping or p.external_busy or p.swarm_blocks_generation or not p.private_route_ok()
                 or self.parent != _identity(p, p.tag) or self.limit != p.delegation_menu.limit):
             return False
-        selected = [_identity(p, t) for t in p.delegation_menu.selected()]
-        return all(route in selected for route in self.routes.values())
+        selected = [(_identity(p, t), _capabilities(t)) for t in p.delegation_menu.selected()]
+        return all((route, _capabilities(self.tags[key])) in selected for key, route in self.routes.items())
 
     def available(self):
         data = self.pending
@@ -120,7 +124,7 @@ class ChatWorkers:
     def _uses_functions(self, key):
         tag = self.tags[key]
         return tag.get("backend", "ollama") == "ollama" and bool(
-            tag.get("tools_supported") or self.routes[key] == self.parent and self.page.native_tools_supported)
+            tag.get("tools_supported", self.routes[key] == self.parent and self.page.native_tools_supported))
 
     def _generate(self, key, messages, done):
         """Keep connection material out of all model messages. Reuse a native checkpoint serially."""
@@ -132,6 +136,16 @@ class ChatWorkers:
         context = self.pending["profile"]["context"]
         limit = min(2048, self.pending["profile"]["max_new_tokens"] or 2048)
         settings = {"thinking": False, "context_overflow": "stop", "response_format": "text"}
+        native = self._uses_functions(key) and len(self.running) == 1 and self.tree.remaining > 0
+        tools = [_schema(self.choices)] if native else []
+        if len(messages) > 2:
+            from history_context import available_for_reports
+            from local_tool_protocol import tool_catalog_bytes
+            budget = 2 * (context - limit) - tool_catalog_bytes(tools)
+            room = available_for_reports(messages[:2], budget, compact=False)
+            pairs = [messages[i:i+2] for i in range(2, len(messages), 2)]
+            nested, _ = fit_reports(pairs, room, synthesize=False)
+            messages = messages[:2] + nested
         if route == "api":
             if not p.provider_store or profile not in p.provider_store.profiles():
                 raise ValueError("Worker connection changed.")
@@ -148,12 +162,13 @@ class ChatWorkers:
         elif route == "ollama":
             model = tag["name"]
             client = OllamaChatClient(p, p.ollama_client.endpoint)
-            client.thinking_supported = bool(tag.get("thinking_supported") or
-                                             (self.routes[key] == self.parent and p.thinking_supported))
+            same = self.routes[key] == self.parent
+            client.thinking_required = bool(tag.get("thinking_required", same and p.ollama_client.thinking_required))
+            client.thinking_supported = bool(client.thinking_required or
+                                             tag.get("thinking_supported", same and p.thinking_supported))
         else:
             raise ValueError("Unknown worker provider.")
 
-        native = (self._uses_functions(key) and len(self.running) == 1 and self.tree.remaining > 0)
         active = True
 
         def retire(text="", error="", cancel=False):
@@ -202,7 +217,7 @@ class ChatWorkers:
         try:
             started = client.generate(model, messages, context=context, max_new_tokens=limit,
                                       temperature=0.25, profile=settings,
-                                      **({"tools": [_schema(self.choices)]} if native else {}))
+                                      **({"tools": tools} if tools else {}))
         except Exception:
             retire(cancel=True)
             raise
@@ -217,8 +232,6 @@ class ChatWorkers:
         try:
             native = _native_request(event) if self.native else None
             text = native or event.get("text") or ""
-            if self.native and not event.get("tool_calls"):
-                text = function_frame(text) or text
             if not text.lstrip().startswith(OPEN):
                 return False
             if (not self.available() or not self.current() or self.tree.busy or
@@ -252,13 +265,8 @@ class ChatWorkers:
                              result_message(self.choices[request["model"]], answer, error)])
         profile = data["profile"]
         messages = [m.copy() for m in data["transport"]]
-        # Keep the original question and latest assignment together, even when compacting.
-        budget = max(2048, 2 * (profile["context"] - profile["max_new_tokens"]) - 1800)
-        while len(self.reports) > 1 and sum(len(m["content"].encode()) for pair in self.reports for m in pair) > budget:
-            self.reports.pop(0)
-        messages.extend(m for pair in self.reports for m in pair)
-        messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
-                        "\nSynthesize the answer to the original user request. State any failed checks honestly."}
+        # Dispatch budgets reports after composing the actual system message.
+        # They are evidence for this request, never prior conversation turns.
         path = p.tag.get("path") or p.tag["name"]
         opts = dict(depth=p.depth.currentIndex(), context=profile["context"], max_new_tokens=profile["max_new_tokens"],
                     temperature=p.temperature.value(), profile=profile)

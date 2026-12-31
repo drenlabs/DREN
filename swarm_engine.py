@@ -38,7 +38,7 @@ from goal_swarm import COMMAND_ACTION, DEFAULT_AGENTS, DEFAULT_STEPS, MAX_COMMAN
 from swarm_capacity import available_slots, calculate, host_slots, placement_ceiling
 from swarm_memory import snapshot as memory_snapshot
 from swarm_rate import ApiPacer
-from ollama_chat import OllamaChatClient
+from ollama_chat import OllamaChatClient, unique_json_fields
 from swarm_commands import SwarmCommand, SwarmCommandRunner, available_commands, diagnostic_reply
 from swarm_host_command import OPERATOR_COMMAND, OperatorCommandTask, prepare_operator_command
 from swarm_context import TURN_LIMIT, clip_utf8, recent_conversation
@@ -324,13 +324,6 @@ class ResearchOffer:
     sources: tuple[str, ...]
     current: Callable[[], bool]
     approve: Callable[[str, str], tuple[str, str] | None]
-
-
-def _unique_action_fields(items):
-    fields = dict(items)
-    if len(items) != len(fields):
-        raise ValueError("An action cannot repeat a field.")
-    return fields
 
 
 class SwarmCoordinator(QObject):
@@ -1773,7 +1766,7 @@ class SwarmCoordinator(QObject):
                     raise ValueError("The model stopped during a tool request. No action ran.")
                 if role not in self._tab_answer_turns and (self._goal or text.lstrip().startswith(("{", "<", "```"))):
                     try:
-                        final = json.loads(text, object_pairs_hook=_unique_action_fields)
+                        final = json.loads(text, object_pairs_hook=unique_json_fields)
                     except (ValueError, RecursionError):
                         final = None
                     if not (isinstance(final, dict) and set(final) == {"action", "result"}
@@ -1826,7 +1819,7 @@ class SwarmCoordinator(QObject):
                 # process. Small models sometimes ask for the same input again or
                 # echo their assignment instead of returning a coordinator action.
                 try:
-                    proposal = json.loads(text)
+                    proposal = json.loads(text, object_pairs_hook=unique_json_fields)
                 except (ValueError, RecursionError):
                     proposal = None
                 if not isinstance(proposal, dict) or proposal.get("action") not in ("spawn", "finish"):
@@ -1848,7 +1841,7 @@ class SwarmCoordinator(QObject):
                 skill = False
                 if self._goal and self._goal.skills_enabled and not event.get("tool_calls"):
                     try:
-                        parsed = json.loads(reply)
+                        parsed = json.loads(reply, object_pairs_hook=unique_json_fields)
                         skill = isinstance(parsed, dict) and parsed.get("action") in SKILL_ACTIONS
                     except (ValueError, RecursionError):
                         pass
@@ -1856,7 +1849,7 @@ class SwarmCoordinator(QObject):
                     reply = diagnostic_reply(reply, event.get("tool_calls"), self._commands)
             if sources or self._browser_enabled or role in self.tools.requested:
                 try:
-                    action = json.loads(reply, object_pairs_hook=_unique_action_fields)
+                    action = json.loads(reply, object_pairs_hook=unique_json_fields)
                 except (ValueError, RecursionError):
                     if role in self.tools.requested and reply.lstrip().startswith("{"):
                         raise ValueError("Return a single complete action without duplicate fields.") from None
@@ -1937,7 +1930,7 @@ class SwarmCoordinator(QObject):
         framed = reply.startswith(("{", "["))
         if framed:
             try:
-                action = json.loads(reply)
+                action = json.loads(reply, object_pairs_hook=unique_json_fields)
             except (ValueError, RecursionError) as error:
                 raise ValueError("Return a complete finish or command JSON object.") from error
         else:

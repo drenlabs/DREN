@@ -3,7 +3,8 @@
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QLockFile, QObject, QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import (QEvent, QFileSystemWatcher, QLockFile, QObject, QSettings,
+                            QStandardPaths, Qt, QTimer, QUrl)
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QWidget
 
@@ -75,8 +76,27 @@ class ActivityCounts(QObject):
         else:
             self.store = QSettings(settings.fileName(), settings.format(), self)
         self.store.setFallbacksEnabled(False)
-        self._refresh()
+        self.watch = QFileSystemWatcher(self)
+        self.watch.fileChanged.connect(self._settings_changed)
+        self.watch.directoryChanged.connect(self._settings_changed)
+        # Registry-backed settings have no file to watch. Recheck consent while
+        # a request is outstanding, even if this window is in the background.
+        self.in_flight = QTimer(self, interval=250)
+        self.in_flight.timeout.connect(self._refresh)
+        self._settings_changed()
         QApplication.instance().installEventFilter(self)
+
+    def _settings_changed(self):
+        # QSettings can replace the file atomically. Reattach to its new inode,
+        # or watch for first creation without writing an empty profile.
+        path = Path(self.store.fileName())
+        if path.is_absolute() and not self.watch.files():
+            if path.is_file() and self.watch.addPath(str(path)):
+                if self.watch.directories():
+                    self.watch.removePaths(self.watch.directories())
+            elif path.parent.is_dir() and not self.watch.directories():
+                self.watch.addPath(str(path.parent))
+        self._refresh()
 
     def add_to(self, menu):
         if not hasattr(self, "store"):
@@ -127,19 +147,25 @@ class ActivityCounts(QObject):
         QMessageBox.warning(self.window, "Daily activity",
                             "DREN couldn’t save this setting. Sharing is off in this window.")
 
-    def _foreground(self, target):
-        if (not isinstance(target, QWidget) or not target.isVisible() or not target.isActiveWindow()
-                or QApplication.applicationState() != Qt.ApplicationActive):
-            return False
-        top = target.window()
+    def _owns_window(self, top):
         if isinstance(top, QMenu):
             return False
-        # Detached Chat and Swarm surfaces remain visible when their owner is minimized.
-        controller = getattr(top, "controller", None)
-        return top is self.window or self.window.isAncestorOf(top) or getattr(controller, "owner", None) is self.window
+        # Detached Live has a direct owner. Chat and Swarm have a controller.
+        return (top is self.window or self.window.isAncestorOf(top)
+                or getattr(top, "owner", None) is self.window
+                or getattr(getattr(top, "controller", None), "owner", None) is self.window)
+
+    def _foreground(self, target):
+        return (isinstance(target, QWidget) and target.isVisible() and target.isActiveWindow()
+                and QApplication.applicationState() == Qt.ApplicationActive
+                and self._owns_window(target.window()))
 
     def eventFilter(self, target, event):
-        if (self.enabled and event.type() in _INPUT and event.spontaneous()
+        kind = event.type()
+        if (kind == QEvent.WindowActivate and isinstance(target, QWidget)
+                and target.isWindow() and self._owns_window(target)):
+            self._settings_changed()
+        if (self.enabled and kind in _INPUT and event.spontaneous()
                 and self.reply is None and not self.pending.isActive()
                 and (self.day is None or _today() > self.day) and self._foreground(target)):
             self.pending.start()
@@ -166,7 +192,9 @@ class ActivityCounts(QObject):
                     return False
             # Reserve before dispatch. Never retry an ambiguous network failure.
             self.store.setValue(LAST_DAY, day.isoformat())
-            if not self._sync() or self.store.value(LAST_DAY) != day.isoformat():
+            # A different instance can opt out while this reservation commits.
+            self._refresh()
+            if not self.enabled or self.store.value(LAST_DAY) != day.isoformat():
                 return False
             self.day = day
             return True
@@ -194,12 +222,14 @@ class ActivityCounts(QObject):
             timeout = QTimer(reply, singleShot=True, interval=5000)
             timeout.timeout.connect(reply.abort)
             reply.finished.connect(self._finished)
+            self.in_flight.start()
             timeout.start()
         except (OSError, ValueError, RuntimeError, TypeError):
             # Unusable storage, invalid dates or failed transport never interrupt Chat.
             return
 
     def _finished(self):
+        self.in_flight.stop()
         if self.reply is not None:
             self.reply.deleteLater()
             self.reply = None

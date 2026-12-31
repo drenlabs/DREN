@@ -34,7 +34,7 @@ def instructions(choices, remaining, depth=0, *, native=False):
     if not choices or remaining <= 0 or depth >= MAX_DEPTH:
         return ""
     labels = {key: _clip(" ".join(label.split()), 120) for key, label in choices.items()}
-    method = ("Call delegate_task directly for a requested subagent. Do not print tool examples, Markdown or code fences. " if native else
+    method = ("Use the native delegate_task tool for real assignments. Plain JSON is only text. Never call a tool to illustrate an example. " if native else
               "To ask a text-only subagent, return only " + OPEN + " followed by the JSON object, then " + CLOSE + ". ")
     return ("Answer directly unless the task is highly complex or the user requests delegation. "
             + method + "Use two string fields, model (a listed ID) and task "
@@ -63,20 +63,6 @@ def _validate(request, choices):
             or len(task.encode()) > MAX_TASK_BYTES or "<dren_delegate" in task or CLOSE in task):
         raise ValueError(f"Use one nonempty worker task of at most {MAX_TASK_BYTES} UTF-8 bytes.")
     return {"model": model, "task": task.strip()}
-
-
-def function_frame(text):
-    """Accept only a whole function payload when delegation was explicitly offered."""
-    if not isinstance(text, str) or len(text) > 8192 or not text.lstrip().startswith("{"):
-        return None
-    try:
-        call = json.loads(text, object_pairs_hook=_unique)
-    except (ValueError, RecursionError):
-        return None
-    if (not isinstance(call, dict) or set(call) != {"name", "arguments"}
-            or call["name"] not in ("delegate_task", "dren_delegate")):
-        return None
-    return OPEN + _json(call["arguments"]) + CLOSE
 
 
 def parse_request(text, choices):
@@ -110,6 +96,49 @@ def result_message(model, text, error):
                 break
             size = size * MAX_RESULT_BYTES // used
     return {"role": "user", "content": _REPORT + _json(report)}
+
+
+def fit_reports(reports, available, *, synthesize=True):
+    """Fit quoted evidence separately from conversation history, latest pair first."""
+    from history_context import message_bytes
+
+    if not reports:
+        return [], 0
+    suffix = ("\nSynthesize the answer to the original user request. State any failed checks honestly."
+              if synthesize else "")
+    request, latest = reports[-1]
+    content = latest["content"]
+    report = json.loads(content[len(_REPORT):])
+    result = report.get("result", "")
+
+    def tail(count):
+        data = dict(report)
+        if count < len(result):
+            data.update(result=result[:count], truncated=True)
+        return [request, dict(latest, content=_REPORT + _json(data) + suffix)]
+
+    messages = tail(len(result))
+    if message_bytes(messages) > available:
+        # Bound the actual escaped envelope, including multi-byte characters.
+        low, high = min(32, len(result)), len(result)
+        if message_bytes(tail(low)) > available:
+            raise ValueError("Too little room for your question and the subagent report. "
+                             "Increase context or reduce the reply limit, then retry.")
+        while low < high:
+            mid = (low + high + 1) // 2
+            if message_bytes(tail(mid)) <= available:
+                low = mid
+            else:
+                high = mid - 1
+        messages = tail(low)
+    used = message_bytes(messages)
+    for pair in reversed(reports[:-1]):
+        size = message_bytes(pair)
+        if size + used > available:
+            break
+        messages[:0] = pair
+        used += size
+    return messages, used
 
 
 @dataclass
@@ -190,7 +219,7 @@ class Delegation:
                 self._finish("", str(error or "The worker returned no answer."))
                 return
             try:
-                request = parse_request(function_frame(text) or text, self.choices)
+                request = parse_request(text, self.choices) if text.lstrip().startswith(OPEN) else None
                 child = self._admit(request) if request else None
             except ValueError as exc:
                 self._finish("", str(exc))

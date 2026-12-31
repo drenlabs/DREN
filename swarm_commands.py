@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
+from ollama_chat import unique_json_fields
 from runtime_paths import memory_command, start_external_process, worker_script
 
 
@@ -142,7 +143,7 @@ def diagnostic_reply(text, native_calls, catalog):
         if not stripped.startswith("{"):
             return text
         try:
-            value = json.loads(stripped)
+            value = json.loads(stripped, object_pairs_hook=unique_json_fields)
         except (ValueError, RecursionError):
             raise ValueError("Expected a complete JSON action.") from None
         if not isinstance(value, dict) or not (frame or "name" in value):

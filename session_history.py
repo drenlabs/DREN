@@ -153,8 +153,11 @@ class SessionHistory(QObject):
             policy = {"history_turns": controls["history_turns"].value(),
                       "context": page.context.value(), "max_new_tokens": page.reply_cap.value(),
                       "context_overflow": controls["context_overflow"].currentData()}
-            body = json.dumps({"turns": turns, "draft": draft, "history_policy": policy},
-                              ensure_ascii=False, separators=(",", ":"))
+            document = {"turns": turns, "draft": draft, "history_policy": policy}
+            workers = page.delegation_menu.history_policy()
+            if workers is not None:
+                document["delegation"] = workers
+            body = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
             key = self.keys.get(sid)
             stamp = revision(model, body)
             conflict = False
@@ -218,6 +221,7 @@ class SessionHistory(QObject):
                 snapshot["messages"].extend(({"role": "user", "content": turn["user"]},
                                              {"role": "assistant", "content": turn["assistant"]}))
         snapshot.update(_id=row["_id"], _title=row["_title"], _undo=(None, "Restore previous session"))
+        snapshot["_delegation_policy"] = body.get("delegation")
         snapshot["_resume_stamp"] = revision(row["model_path"], match[0])
         self.revisions[row["_id"]] = snapshot["_resume_stamp"]
         return snapshot

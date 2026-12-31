@@ -13,6 +13,7 @@ from ai_tools import MAX_TOOL_RUNS, TAB_DEFINITIONS, TOOL_TITLES, ToolRegistry
 from ai_tools_view import ToolRunner
 from history_context import wire_size
 from local_tool_protocol import normalize_local_tools, tool_signatures
+from ollama_chat import normalize_tool_calls, unique_json_fields
 from swarm_context import clip_utf8
 
 
@@ -262,15 +263,18 @@ class SwarmTools(QObject):
         if calls:
             if len(calls) != 1 or text.strip() or not isinstance(calls[0], dict):
                 return None
-            value = calls[0].get("function")
+            # Keep Ollama's positional metadata on the wire only. Normalize into
+            # a fresh object so the original native call stays intact for replay.
+            value = normalize_tool_calls(calls)[0]["function"]
+            value.pop("index", None)
         else:
             framed = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```|<(dren_tool_call|tool_call)>\s*(.*?)\s*</\2>",
                                   text.strip(), re.DOTALL)
             if framed:
                 text = framed[1] if framed[1] is not None else framed[3]
             try:
-                value = json.loads(text)
-            except (ValueError, RecursionError):
+                value = json.loads(text, object_pairs_hook=unique_json_fields)
+            except (json.JSONDecodeError, RecursionError):
                 return None
         if not isinstance(value, dict):
             return None

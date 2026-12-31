@@ -3,7 +3,7 @@
 
 from harness_context import account_names, compose, configured_route, environment, tool_names
 from harness_trace import observe, recorder
-from history_context import fit_history
+from history_context import available_for_reports, fit_history
 
 
 def _settings(options):
@@ -99,13 +99,19 @@ def chat_context(page, messages, options):
             messages[0]["content"] += "\n\n" + offer
         if custom:
             parts = [("Custom profile" if k == "Role / profile" else k, t) for k, t in parts]
-        fit_history(
-            messages,
-            pending.get("prompt", ""),
-            pending.setdefault("history_stats", {}),
-            2 * (settings["context"] - settings["max_new_tokens"]) - tool_catalog_bytes(tools),
-            compact=settings.get("context_overflow") == "drop_oldest",
-        )
+        budget = 2 * (settings["context"] - settings["max_new_tokens"]) - tool_catalog_bytes(tools)
+        compact = settings.get("context_overflow") == "drop_oldest"
+        evidence = []
+        if workers and workers.reports:
+            from chat_delegation import fit_reports
+            available = available_for_reports(messages, budget, compact=compact)
+            evidence, cost = fit_reports(workers.reports, available)
+            budget -= cost
+            # Backends must fail explicitly if their tokenizer needs more room.
+            options["profile"] = {**options.get("profile", {}), "context_overflow": "stop"}
+        fit_history(messages, pending.get("prompt", ""), pending.setdefault("history_stats", {}),
+                    budget, compact=compact)
+        messages.extend(evidence)
     old = pending.get("_capture")
     if old:
         old.mark("retry" if pending.get("retry_with_frames") else "continuation")

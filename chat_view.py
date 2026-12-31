@@ -1303,11 +1303,16 @@ class ChatPage(QWidget):
         self.memory_panel.reopen()
 
     def open_external_session(self):
-        if self.busy or self.turns or self.messages or self.prompt.toPlainText().strip() or self.attachments or self.browser_attachment or self.document_panel.has_selection:
-            raise ValueError("Save or clear the conversation, draft and attachments before opening an external chat.")
         if not self.tag:
             raise ValueError("Choose a model first.")
+        draft = self.prompt.toPlainText().strip()
+        if (self.busy or self.external_busy or self.swarm_blocks_generation or self.external_session
+                or not self._can_send_only_draft() or self.reply_selection.text()
+                or (draft and self.tag.get("backend") != "api")):
+            raise ValueError("Start a new chat without private context, attachments or custom instructions first.")
         self._enable_external_session()
+        if draft:
+            self.status.setText("Draft kept. Review it and press Send when you’re ready.")
 
     def _full_access_detail(self):
         research = "Research can contact public sites, Mwmbl and, for relevant studies at Max, Crossref."
@@ -2026,7 +2031,9 @@ class ChatPage(QWidget):
             elif re.fullmatch(r"[0-9]{1,9}", parts[1]) and int(parts[1]) < len(self.turns):
                 target = self.turns[int(parts[1])]
             if target and has_activity(target):
-                self._expanded_activity_turn = None if target is self._expanded_activity_turn else target
+                opened = target is self._expanded_activity_turn or target is self._expanded_thinking_turn
+                self._expanded_thinking_turn = None
+                self._expanded_activity_turn = None if opened else target
                 self.render_transcript()
         elif len(parts) == 2 and parts[0] == "thinking":
             if parts[1] == "live" and self.pending and self.current_thinking:
@@ -2256,11 +2263,11 @@ class ChatPage(QWidget):
         if changed and self.busy:
             return
         if changed:
-            self.delegation_menu.reset()
             self._queued_followup = None
             self._expanded_activity_turn = None
             self.text_archive.flush()
             self.model_sessions[old] = self._parked_chat()
+            self.delegation_menu.reset()
             self.text_archive.switch()
             self.auto_recall, self.external_session = True, False
             self.memory_used, self.memory_last = [], ""
@@ -2900,7 +2907,7 @@ class ChatPage(QWidget):
             self.status.setText("Select a model running on this device to send the shared page.")
             return
         if not self.private_route_ok():
-            self.status.setText("This chat stays on device. Choose a verified local model, or start a separate external chat in Memory.")
+            self.status.setText("This chat stays on device. Choose a local model or open Memory → Used in chat → Start external chat.")
             return
         screenshot = page.get("image") if page else None
         if screenshot and not self.vision_supported:
@@ -3438,7 +3445,11 @@ class ChatPage(QWidget):
         workers = (self.pending or {}).get("_workers")
         if workers:
             workers.native_offer(options)
-        messages = chat_context(self, messages, options)
+        try:
+            messages = chat_context(self, messages, options)
+        except ValueError as error:
+            self.on_error(str(error))
+            return False
         if self.client is self.api_client:
             self.frame_stream = None
             self.machine_check = self.text_tool_protocol = False
@@ -4516,6 +4527,7 @@ class ChatPage(QWidget):
         self._last_session_row = None
         chat = self.session_snapshot()
         chat.update(_id=self.active_session_id, _title=self._session_title(),
+                    _parked_workers=self.delegation_menu.park(),
                     _undo=(self.previous_session, self.previous_session_label))
         account = self.account_commands.park_access()
         host = ((self.harness.allowed_tools, self.harness._directory())
@@ -4527,11 +4539,14 @@ class ChatPage(QWidget):
 
     def _resume_chat(self, chat, *, switching_model=False):
         snapshot = chat.copy()
+        workers = snapshot.pop("_parked_workers", None)
         undo, label = snapshot.pop("_undo")
         if undo is not None:
             undo, _ = self._fit_chat_budget(undo)
         snapshot, note = self._fit_chat_budget(snapshot)
         self._restore_snapshot(snapshot, remember=False, switching_model=switching_model, session_id=chat["_id"])
+        if not switching_model:
+            self.delegation_menu.resume(workers)
         parked = self._parked_access.pop(chat["_id"], None)
         # Identity, not a user-supplied session ID, proves this is the same
         # in-memory conversation. Recheck the model and the current tool list.
@@ -4596,11 +4611,11 @@ class ChatPage(QWidget):
     def new_chat_session(self) -> bool:
         if not self._can_switch_chat():
             return False
-        self.delegation_menu.reset()
         if self._session_title():
             self._older_sessions[self.active_session_id] = self._parked_chat()
             self._start_blank_session()
         else:
+            self.delegation_menu.reset()
             if self.session_history:
                 self.session_history.resume.remove(self.active_session_id)
             self._reset_command_grants()
@@ -4641,6 +4656,7 @@ class ChatPage(QWidget):
     def session_snapshot(self):
         """Copy trusted live state without imposing the portable-file limits."""
         return deepcopy({"format": "dren-chat-session", "version": 1,
+            "_delegation_policy": self.delegation_menu.history_policy(),
             "model_path": self.model_identity(), "messages": self.messages, "turns": self.turns,
             "draft_attachments": self.attachments,
             "_draft_browser_page": self.browser_attachment, "auto_recall": self.auto_recall,
@@ -4679,7 +4695,7 @@ class ChatPage(QWidget):
         # _apply_profile checks the current backend and context ceiling before
         # changing controls. A rejected import must leave this session intact.
         self._apply_profile(session["profile"])
-        self.delegation_menu.reset()
+        self.delegation_menu.reset(session.get("_delegation_policy"))
         self.reply_selection.clear()
         if session_id is None and self.session_history:
             # An import or undo may reuse the active UI id while a provider
@@ -4715,7 +4731,8 @@ class ChatPage(QWidget):
         self.pending, self.partial = None, ""
         view = session.get("_view_state", {})
         index = view.get("expanded_thinking", len(self.turns) - 1)
-        self._expanded_thinking_turn = self.turns[index] if type(index) is int and 0 <= index < len(self.turns) else None
+        self._expanded_thinking_turn = (self.turns[index] if type(index) is int and 0 <= index < len(self.turns)
+                                        and self.turns[index].get("thinking") else None)
         self.metrics, self.insights = view.get("metrics", {}), view.get("insights", {})
         self.last_profile = view.get("last_profile", {})
         self.last_reply = view.get("last_reply", self.last_reply)

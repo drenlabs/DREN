@@ -203,14 +203,25 @@ class MemoryPanel(GlassDialog):
         self.update_state()
 
     def enable_external(self):
+        chat = self.chat
+        scope = chat._quote_scope()
+        draft = chat.prompt.toPlainText()
+        keep_draft = bool(draft.strip() and chat.tag.get("backend") == "api")
+        model = chat.tag.get("name") or "the selected model"
+        detail = "Your draft stays here until you press Send. " if keep_draft else ""
         if QMessageBox.question(self, "Start external chat?",
-                "Messages may leave this device for the selected model or tools. Automatic recall will be off. An empty conversation is required.",
+                f"Messages can go to {model} and enabled tools. {detail}Automatic recall will be off.",
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
             return
+        if scope != chat._quote_scope() or draft != chat.prompt.toPlainText():
+            self.status.setText("The conversation or destination changed. Review it again.")
+            return
         try:
-            self.chat.open_external_session()
+            chat.open_external_session()
         except ValueError as exc:
             self.status.setText(str(exc))
+        else:
+            self.status.setText("Draft kept. Return to Chat and press Send." if keep_draft else "External chat ready.")
         self.update_state()
 
     def run(self, fn, done, label):

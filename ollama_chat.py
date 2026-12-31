@@ -59,6 +59,14 @@ def _bounded_tool_json(value, description):
         raise ValueError(f"{description.capitalize()} exceeds 64 KiB.")
 
 
+def unique_json_fields(items):
+    """Reject repeated fields before a model response can lose an earlier value."""
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("A JSON object cannot repeat a field.")
+    return fields
+
+
 def normalize_tool_calls(calls):
     """Validate complete native Ollama calls without executing model output."""
     if not isinstance(calls, list) or len(calls) > MAX_TOOL_CALLS:
@@ -66,10 +74,12 @@ def normalize_tool_calls(calls):
     normalized = []
     seen_ids = set()
     for call in calls:
-        if not isinstance(call, dict) or call.get("type", "function") != "function":
+        if (not isinstance(call, dict) or call.get("type", "function") != "function"
+                or set(call) - {"type", "id", "index", "function"}):
             raise ValueError("Invalid Ollama function tool call.")
         function = call.get("function")
-        if not isinstance(function, dict) or not isinstance(function.get("arguments"), dict):
+        if (not isinstance(function, dict) or not isinstance(function.get("arguments"), dict)
+                or set(function) - {"name", "arguments", "index"}):
             raise ValueError("Ollama tool calls require a named function and an arguments object.")
         arguments = function["arguments"]
         _bounded_tool_json(arguments, "tool arguments")
@@ -326,7 +336,7 @@ class OllamaChatClient(QObject):
 
     def consume(self, line):
         try:
-            item = json.loads(line)
+            item = json.loads(line, object_pairs_hook=unique_json_fields)
             if not isinstance(item, dict):
                 raise ValueError("expected an object")
             if item.get("error"):

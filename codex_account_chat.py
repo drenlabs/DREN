@@ -261,6 +261,8 @@ class AccountTurn(QObject):
         self.cancelling = False
         self.active = True
         self.parts = {}
+        self._completed_parts = set()
+        self._streamed = {}
         # Only the provider's user-visible summary field belongs in Chat.
         self._summaries = None if live or swarm_actions else {}
         self.hidden_items = set()
@@ -506,12 +508,14 @@ class AccountTurn(QObject):
                 self._error("ChatGPT reported success without a matching tool result.")
             elif item["type"] == "agentMessage":
                 self._agent_item(item, method == "item/completed")
+                self._stream_ready()
             elif item["type"] == "reasoning" and method == "item/completed":
                 self._summary_item(item)
         elif method == "item/reasoning/summaryTextDelta":
             self._summary(params.get("itemId"), params.get("summaryIndex"), params.get("delta"), delta=True)
         elif method == "item/agentMessage/delta":
             self._append(params.get("itemId"), params.get("delta"))
+            self._stream_ready()
         elif method == "thread/tokenUsage/updated":
             token_usage = params.get("tokenUsage")
             usage = token_usage.get("last") if isinstance(token_usage, dict) else None
@@ -532,13 +536,24 @@ class AccountTurn(QObject):
             # Keep other answer parts, including ones missing from the final snapshot.
             self.hidden_items.add(identifier)
             self.parts.pop(identifier, None)
-        elif complete and isinstance(item.get("text"), str):
+        elif identifier in self.hidden_items:
+            return
+        elif not complete:
+            # Reserve the position at item start, even if only a later message
+            # streams deltas and this text first arrives in the final snapshot.
+            if identifier not in self.parts and len(self.parts) >= 256:
+                self._error("The ChatGPT response exceeded the text limit.")
+                return
+            self.parts.setdefault(identifier, "")
+        elif isinstance(item.get("text"), str):
             previous = self.parts.get(identifier, "")
             value = item["text"]
             if not value.startswith(previous):
                 self._error("Codex returned inconsistent text for the active reply.")
-            else:
-                self._append(identifier, value[len(previous):])
+                return
+            self._append(identifier, value[len(previous):])
+        if complete and self.parts.get(identifier):
+            self._completed_parts.add(identifier)
 
     def _append(self, identifier, text):
         if (not self.active or not isinstance(identifier, str) or not identifier
@@ -551,7 +566,18 @@ class AccountTurn(QObject):
         if self.first_text is None:
             self.first_text = monotonic()
         self.parts[identifier] = self.parts.get(identifier, "") + text
-        self.delta.emit(text)
+
+    def _stream_ready(self):
+        """Hold later deltas until earlier answer parts are complete or hidden."""
+        for identifier, text in self.parts.items():
+            if not self.active:
+                return
+            sent = self._streamed.get(identifier, 0)
+            if sent < len(text):
+                self._streamed[identifier] = len(text)
+                self.delta.emit(text[sent:])
+            if identifier not in self._completed_parts:
+                break
 
     def _turn_completed(self, turn):
         status = turn.get("status")
@@ -564,6 +590,7 @@ class AccountTurn(QObject):
         if self.pending_command or self.command_queue:
             self._error("ChatGPT ended the turn before the requested tools returned. Try again.")
             return
+        snapshot_ids = {}
         for item in turn.get("items") or []:
             if not self._supported_item(item):
                 self._error("Codex returned an action outside this text conversation.")
@@ -573,6 +600,12 @@ class AccountTurn(QObject):
                 return
             if item["type"] == "agentMessage":
                 self._agent_item(item, True)
+                if not self.active:
+                    return
+                if item["id"] in self.parts:
+                    snapshot_ids[item["id"]] = None
+                else:
+                    snapshot_ids.pop(item["id"], None)
             elif item["type"] == "reasoning":
                 self._summary_item(item)
             if not self.active:
@@ -580,6 +613,13 @@ class AccountTurn(QObject):
         if not any(part.strip() for part in self.parts.values()):
             self._error("ChatGPT completed the turn without an answer.")
         else:
+            # Snapshot order takes precedence for the items it includes. Keep
+            # earlier items omitted by a partial snapshot in their original slots.
+            ordered = iter(snapshot_ids)
+            keys = [next(ordered) if key in snapshot_ids else key for key in self.parts]
+            self.parts = {key: self.parts[key] for key in keys}
+            self._completed_parts.update(self.parts)
+            self._stream_ready()
             self._done(False)
 
     def _done(self, cancelled):

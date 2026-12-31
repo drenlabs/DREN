@@ -111,6 +111,19 @@ def _size(message):
     return wire_size({k: v for k, v in message.items() if k != "attachments"}) + 2
 
 
+def message_bytes(messages):
+    """Conservative wire cost of messages, excluding the outer envelope."""
+    return sum(map(_size, messages))
+
+
+def available_for_reports(messages, budget, *, compact):
+    # Only alternating earlier turns can be removed by fit_history. Reserve
+    # every other byte including the current user message and system profile.
+    first, end = _history_span(messages)
+    fixed = messages[:first] + messages[end:] if compact else messages
+    return budget - wire_size({"messages": []}) - message_bytes(fixed)
+
+
 def _short_pair(pair, terms, available):
     # Keep alternating roles and leave already-short messages untouched.
     if available < 200 or pair[0].get("attachments") or pair[0].get("sources"):
@@ -160,22 +173,26 @@ def _choose(pairs, costs, prompt, budget):
     return [result[i] for i in sorted(result)]
 
 
+def _history_span(messages):
+    first = 0
+    while first < len(messages) and messages[first]["role"] == "system":
+        first += 1
+    end = first
+    while (end + 2 < len(messages) and messages[end]["role"] == "user"
+           and messages[end + 1]["role"] == "assistant" and not messages[end + 1].get("tool_calls")
+           and messages[end + 2]["role"] == "user"):
+        end += 2
+    return first, end
+
+
 def fit_history(messages, prompt, stats, budget, *, compact):
     """Bound only earlier complete pairs. Safe to repeat after tool/evidence injection.
 
     budget covers the text message envelope, after tools and output reserve.
     "Stop" does not opt into discarding any input. Stats contain no free text.
     """
-    first = 0
-    while first < len(messages) and messages[first]["role"] == "system":
-        first += 1
-    end = first
-    pairs = []
-    while (end + 2 < len(messages) and messages[end]["role"] == "user"
-           and messages[end + 1]["role"] == "assistant" and not messages[end + 1].get("tool_calls")
-           and messages[end + 2]["role"] == "user"):
-        pairs.append(messages[end:end + 2])
-        end += 2
+    first, end = _history_span(messages)
+    pairs = [messages[i:i + 2] for i in range(first, end, 2)]
     stats.setdefault("available_turns", len(pairs))
     if pairs and compact:
         costs = [sum(map(_size, pair)) for pair in pairs]

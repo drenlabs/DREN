@@ -61,7 +61,7 @@ from widgets import (
 
 ROOT = Path(__file__).resolve().parent
 APP_ID = "org.local.dren.modelinsights.public"
-VERSION = "2.68.38"
+VERSION = "2.68.39"
 
 SIDEBAR_RAIL = 68
 SIDEBAR_MIN = 232
@@ -577,7 +577,7 @@ class MainWindow(QMainWindow):
         self.chat_model_menu = ChatModelMenu(self.chat_page.model_button)
         self.chat_account_menu = self._account_model_menu(self.chat_model_menu, self.chat_page)
         self.chat_page.choose_model_requested.connect(self.show_chat_model_menu)
-        self.chat_page.delegation_menu.catalog = lambda: list(self.models)
+        self.chat_page.delegation_menu.catalog = self.delegation_catalog
         self.chat_page.swarm_requested.connect(lambda: self.show_swarm(from_composer=True))
         self.chat_page.live_setup_requested.connect(self.prepare_live)
         self.chat_page.live_start_requested.connect(self.start_live)
@@ -2366,6 +2366,44 @@ class MainWindow(QMainWindow):
                 data["ollama_gpu_layers"] = None if mode == "mixed" else 999
         return snapshot(data, model=None if remote else model_input(self, name, path, page=page),
                         local_path=path, remote=remote)
+
+    def delegation_catalog(self):
+        """Resolve worker routes even while Chat is busy and the sidebar is frozen."""
+        yield from self.local_models
+        page = self.chat_page
+        active = self.cache_key(page.tag) if page.tag.get("backend", "ollama") == "ollama" else None
+        for tag in self.remote_models:
+            if (not isinstance(tag, dict) or not isinstance(tag.get("name"), str)
+                    or tag.get("backend", "ollama") != "ollama"
+                    or not isinstance(tag.get("digest", ""), str)):
+                continue
+            key = self.cache_key(tag)
+            checks = (self.cache.get(key), self.swarm_checks.get(key),
+                      page._model_details if key == active else None)
+            records = [row for row in checks if isinstance(row, dict) and row] + [tag]
+            capabilities = [row["capabilities"] for row in records if row.get("capabilities")]
+            if any(not isinstance(c, list) or "completion" not in c for c in capabilities):
+                continue
+            caps = capabilities[0] if capabilities else ()
+            worker = dict(tag)
+            for field in ("remote_host", "remote_model"):
+                values = [row[field] for row in records if row.get(field)]
+                if any(not isinstance(value, str) or value != values[0] for value in values):
+                    break  # Never guess between contradictory destinations.
+                worker[field] = values[0] if values else None
+            else:
+                # A loopback Ollama endpoint can forward requests to cloud models.
+                # A summary tag alone does not establish that its weights are local.
+                worker["_unverified"] = len(records) == 1
+                worker["tools_supported"] = "tools" in caps
+                options = next((info for row in records if (info := ollama_thinking_options(row))), {})
+                values = options.get("values", [])
+                worker["thinking_required"] = values == [True]
+                worker["thinking_supported"] = (any(v is True or isinstance(v, str) and v for v in values)
+                                                if values else "thinking" in caps)
+                yield worker
+        # ProviderStore checks current profile membership and credentials separately.
+        yield from (tag for tag in self.models if tag.get("backend") == "api")
 
     def update_swarm_models(self, *_):
         pages = getattr(self, "swarm_pages", None) or ([self.swarm_chat] if self.swarm_chat else [])
