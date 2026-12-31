@@ -1,0 +1,65 @@
+DREN for macOS  •  Apple silicon public beta
+
+This unsigned installer needs macOS 13 or later, a standard native arm64
+CPython 3.11–3.14 from python.org or Homebrew, and internet access. Keep the
+Python installation in place. The ZIP contains source and a launcher. Setup
+downloads pinned Qt and Pillow wheels. No accounts or models are included.
+
+Install or upgrade
+
+1. Quit DREN. Extract the entire ZIP into a new folder.
+2. Open Install DREN.command from that folder. If macOS or your administrator
+   blocks the unsigned installer, stop and record the message.
+3. After setup, open ~/Applications/DREN Public.app in Finder. The copy in the ZIP
+   is only for installation. Rerun the installer to repair or upgrade.
+
+The installer checks the new desktop runtime before swapping the app. Your
+settings, models and prior runtimes are kept. To go back, quit DREN, move
+~/Applications/DREN Public.app to a backup folder and run the previous kit's installer.
+Leave Application Support in place. Keep only one version open at a time.
+
+Start a conversation
+
+Start Ollama on your Mac with an installed model. DREN uses the server at
+http://127.0.0.1:11434 by default. Choose the model in Chat and send a short
+message. Open Agent Swarm from the + menu. You can also configure a provider
+through Add model. Selected content goes to the provider you choose.
+
+Optional native Metal chat
+
+Use a separate native Python environment with MPS-enabled PyTorch, Transformers,
+Accelerate and safetensors. Use a floating-point text checkpoint with a tokenizer,
+a chat template and model.safetensors or its shard index. Packed NF4 checkpoints
+remain inspectable. MLX is optional and is not used by this build.
+
+Open this folder with Finder's Go to Folder command
+    ~/Library/Application Support/DREN/ModelInsightsPublic
+
+Create or update runtime.json there. Adapt these example paths to your files.
+    {
+      "workerPython": "runtime/bin/python",
+      "checkpoint": "~/Models/My-Floating-Point-Model"
+    }
+
+Relative paths start at the configuration folder. A worker at runtime/bin/python
+is also detected without a workerPython setting. Keep this environment separate
+from desktop-runtimes. The active desktop interpreter is listed in desktop-python.
+Cache files live under ~/Library/Caches/DREN/ModelInsightsPublic.
+
+Restart DREN after editing. To check imports and MPS without loading a model,
+run this command in Terminal
+    "$HOME/Applications/DREN Public.app/Contents/MacOS/DREN" --check-metal
+
+Choose Apple GPU (Metal) in Local Hardware to require MPS. Automatic can use
+CPU when MPS is unavailable. Check the reported device after a reply.
+
+Platform limits
+
+• Live Guide uses a display you explicitly share. Desktop control and KDE
+  global shortcuts are unavailable. Microphone input is opt-in and needs
+  a Vosk environment and model (voicePython and voiceModel in runtime.json).
+• Reviewed files and permitted ordinary commands use your account. Linux
+  isolated commands and the administrator terminal handoff are unavailable.
+• CUDA training is unavailable. See the bundled README for worker requirements.
+
+Native Finder, permission prompts and Metal generation still need Mac testing.

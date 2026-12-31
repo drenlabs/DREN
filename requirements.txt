@@ -1,0 +1,7 @@
+# Desktop UI, document parsing and icon tooling. Local GPU training is a separate,
+# user-selected runtime; no model weights or training frameworks are installed here.
+PySide6-Essentials==6.11.2
+# Addons supplies Qt PDF and the on-device browser (Qt WebEngine).
+PySide6-Addons==6.11.2
+shiboken6==6.11.2
+Pillow==13.0.0

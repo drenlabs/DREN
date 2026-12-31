@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+bundle=$(CDPATH= cd -P -- "$(/usr/bin/dirname "$0")/../.." && pwd)
+support="$HOME/Library/Application Support/DREN/ModelInsightsPublic"
+receipt="$support/desktop-python"
+
+if [ ! "$bundle" -ef "$HOME/Applications/DREN Public.app" ] || [ ! -f "$receipt" ]; then
+    /usr/bin/osascript -e 'display alert "Install DREN first" message "Open Install DREN.command in the extracted download, then launch DREN from your Applications folder."'
+    exit 1
+fi
+if ! IFS= read -r desktop_python < "$receipt" || [ ! -x "$desktop_python" ]; then
+    /usr/bin/osascript -e 'display alert "DREN needs repair" message "The desktop Python runtime is missing. Quit DREN and run Install DREN.command again. Your settings and models are kept."'
+    exit 1
+fi
+
+# Finder does not load shell profiles. Keep the system utilities first and
+# include provider CLIs and their interpreters without sourcing user scripts.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.opencode/bin:/Applications/Ollama.app/Contents/Resources:$HOME/Applications/Ollama.app/Contents/Resources"
+unset PYTHONHOME PYTHONPATH __PYVENV_LAUNCHER__
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONUTF8=1
+cd "$HOME"
+case "${1:-}" in -psn_*) shift ;; esac
+app="$bundle/Contents/Resources/app"
+if [ "${1:-}" = "--package-smoke" ]; then
+    shift
+    export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-cocoa}"
+    exec "$desktop_python" -B "$app/packaging/smoke_desktop.py" "$@"
+fi
+if [ "${1:-}" = "--check-metal" ]; then
+    exec "$desktop_python" -I -B "$app/packaging/check_metal.py"
+fi
+exec "$desktop_python" -B "$app/app.py" "$@"
