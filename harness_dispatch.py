@@ -179,7 +179,7 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
     available = set(engine.tools.names) if role in engine.tools.offered else set()
     if role in engine.tools.requested:
         available = {engine.tools.requested[role]}
-    names = available.union(commands, account_options.get("account_tool_names") or ())
+    names = available.union(account_options.get("account_tool_names") or ())
     if account_options.get("account_command_access"):
         names.add("dren_device_info")
     provider = (engine._api_profile or {}).get("provider") or ("local" if engine._local_path else "ollama")
@@ -204,6 +204,10 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
         isolation=isolated,
         pattern=engine._pattern,
     )
+    # Diagnostics use coordinator IDs, not the action:tool registry. Keep this
+    # role's offer separate even when both channels are available.
+    if commands:
+        env["diagnostics"] = sorted(commands)
     # These actions are returned as JSON, never called as a browser_actions
     # function. Keep the function list exact for local and account models.
     if engine._browser_enabled:
@@ -250,6 +254,7 @@ def swarm_context(engine, client, role, messages, commands, profile, account_opt
             },
             private=bool(
                 names
+                or commands
                 or env.get("focus")
                 or engine._web_search
                 or engine._browser_enabled

@@ -61,7 +61,7 @@ from widgets import (
 
 ROOT = Path(__file__).resolve().parent
 APP_ID = "org.local.dren.modelinsights.public"
-VERSION = "2.68.46"
+VERSION = "2.68.47"
 
 SIDEBAR_RAIL = 68
 SIDEBAR_MIN = 232

@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from device_tools import DEVICE_NAMES, device_instructions
 from access_catalog import RESEARCH_OPTION, registry_options
-from ai_tools import MAX_TOOL_RUNS, MAX_RESULT_BYTES, TAB_DEFINITIONS, WEB_TAB_TOOLS, ToolRegistry
+from ai_tools import MAX_TOOL_RUNS, MAX_RESULT_BYTES, TAB_DEFINITIONS, WEB_TAB_TOOLS, ToolRegistry, provider_arguments
 from codex_account import CODEX_EFFORTS, CODEX_SERVICE_TIERS, CodexRpc
 from provider_settings import account_fingerprint
 from swarm_commands import available_commands
@@ -399,7 +399,8 @@ class AccountTurn(QObject):
         name = item.get("tool")
         if (item.get("namespace") is None and isinstance(name, str) and name in self.tools
                 and isinstance(item.get("arguments"), dict) and (name != "dren_operator" or not item["arguments"])):
-            return name.removeprefix("dren_"), item["arguments"]
+            tool = name.removeprefix("dren_")
+            return tool, provider_arguments(tool, item["arguments"])
         return None
 
     def _tool_request(self, seq, params):

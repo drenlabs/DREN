@@ -151,6 +151,7 @@ APP_FILES = (
     'swarm_context.py',
     'swarm_engine.py',
     'swarm_file_view.py',
+    'swarm_file_write.py',
     'swarm_handoff.py',
     'swarm_history.py',
     'swarm_host_command.py',

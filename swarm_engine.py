@@ -23,7 +23,7 @@ from turn_wait import TurnWaits, SWARM_GUIDANCE, swarm_seconds, wait_task
 from swarm_browser_protocol import (browser_instructions, browser_task, DELEGATE_OPEN, MAX_BROWSER_ACTIONS, NAMED_OPEN, OPEN_REQUEST,
                                     READ_AFTER_OPEN, READ_REQUEST, browser_observation, explicit_tab_list, navigation_only, public_url, user_urls,
                                     INTERACTION, POINTER_ACTIONS, click_only, click_schema, direct_click, direct_hover, validate_browser_action,
-                                    scroll_receipt, scroll_request, visible_web_question)
+                                    scroll_receipt, scroll_request, visible_web_question, local_website_task)
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkRequest
@@ -47,7 +47,8 @@ from swarm_history import plain_conversation
 from context_growth import grow, with_window
 from harness_context import DEFAULT_CONTEXT
 from swarm_skills import SKILL_ACTIONS
-from swarm_tools import SwarmTools
+from swarm_tools import SwarmTools, ToolBudgetExhausted, WebsiteChecks
+from swarm_file_write import FileRequestError
 
 
 # Each entry names its role and the completed answers it consumes, in order.
@@ -364,6 +365,7 @@ class SwarmCoordinator(QObject):
         self.wait_scope = lambda: None
         self._time_task = False
         self._sleep_offers = set()
+        self._diagnostic_offers = {}
         self._sleep_results = {}
         self._sleep_measurements = {}
         self._model_options = {}
@@ -381,6 +383,7 @@ class SwarmCoordinator(QObject):
         self._history_stats = {}
         self._web_job = LocalJob(self)
         self.tools = SwarmTools(self)
+        self._verification = None
         self.tools.completed.connect(self._tool_completed)
         self.selected_reader = lambda: None
         self.account_tools = None
@@ -531,6 +534,13 @@ class SwarmCoordinator(QObject):
                 "error": self._error, "can_retry": not self._closed and self._status in ("failed", "cancelled", "limited")}
         if self._selected_excerpt:
             state["selected_excerpt"] = self._selected_excerpt
+        if self._verification and result:
+            kind, note = self._verification
+            state["verification"] = {"status": kind, "detail": note}
+            # Preserve the original model text in the role inspector. Scope
+            # broad success claims in the displayed answer to recorded evidence.
+            if re.search(r"\b(?:verified|tested|validated|tests? passed|fully working|works correctly)\b", result, re.I):
+                state["result"] = "**DREN verification**\n\n" + note + "\n\n**Agent report**\n\n" + result
         if result and result == self._steps[final_role]["output"]:
             rate = generation_rate(self._steps[final_role])
             if rate is not None:
@@ -708,6 +718,7 @@ class SwarmCoordinator(QObject):
             browser_available = False
         # Do not derive a command grant from tools excluded from this run.
         registry_tools = frozenset(registry_tools).difference({"search_papers"})
+        local_site = local_website_task(task)
         if query or requests_personal_context(task):
             registry_tools = frozenset()
         elif browser_task(task):
@@ -715,6 +726,12 @@ class SwarmCoordinator(QObject):
             # place of the page action protocol. Never offer commands alongside it.
             from ai_tools import TAB_READS
             registry_tools = frozenset() if browser_available else registry_tools.intersection(TAB_READS)
+        elif local_site:
+            # Site creation uses the existing local grant. Keep live web text
+            # out of that same command-capable run, even with a tab available.
+            from ai_tools import WEB_TAB_TOOLS
+            registry_tools = registry_tools.difference(WEB_TAB_TOOLS)
+            research_offer = None
         if account_tool_names is not None:
             from codex_account_chat import account_access_options, available_account_tools
             if (not api_profile or api_profile["provider"] != "chatgpt" or not api_profile.get("account_ref")
@@ -778,6 +795,8 @@ class SwarmCoordinator(QObject):
         if focused and focused in registry_tools:
             registry_tools = {focused}
         self.tools.configure(registry_tools, model.strip())
+        if goal and local_site and "run_command" in registry_tools:
+            self.tools.website_checks = WebsiteChecks()
         self._goal = goal
         self._standalone_goal = standalone_goal
         # A local search sends only the literal query to Mwmbl. The selected
@@ -1264,8 +1283,12 @@ class SwarmCoordinator(QObject):
 
     def _begin(self, *, reclaim=False):
         self._run_number += 1
+        self._verification = None
+        if self._full_access and self.tools.website_checks and not self._api_profile:
+            self.tools.pin_project()
         self.waits.clear()
         self._sleep_offers.clear()
+        self._diagnostic_offers.clear()
         self._sleep_results.clear()
         self._sleep_measurements.clear()
         self._time_task = (not (self._selected_excerpt or self._browser_enabled or self._social_message
@@ -1629,12 +1652,17 @@ class SwarmCoordinator(QObject):
             commands = {}
         access = ["DREN Full access is on for selected tools only." if self._full_access else "DREN Full access is off."]
         if "run_command" in functions:
-            access.append("run_command runs programs as the user without another approval. "
-                          "Pass argv as separate strings. No administrator access.")
+            access.append("run_command runs programs as the user without another approval. No administrator access.")
+            if role in self.tools.file_targets:
+                access.append("Use write_file and content for a new assigned file. Only program calls need argv.")
+            else:
+                access.append("Pass argv as separate strings.")
         else:
             access.append("No direct program execution this turn.")
         automatic = set(commands).intersection(self._hardware_grant)
         reviewed = set(commands).difference(automatic)
+        if commands:
+            access.append('Diagnostic IDs use action "command" only, never action "tool".')
         if automatic:
             access.append("Automatic checks: " + ", ".join(sorted(automatic)) + ".")
         if reviewed:
@@ -1720,6 +1748,7 @@ class SwarmCoordinator(QObject):
             self._browser_context(role, messages)
         self._include_conversation(role, messages)
         commands = self._describe_access(role, messages)
+        self._diagnostic_offers[role] = frozenset(commands)
         self._offer_sleep(role, messages)
         readers = self._account_names or (self.tools.names if role in self.tools.offered else ())
         # Explicit browser turns use coordinator JSON instead of dynamic tools.
@@ -1975,7 +2004,8 @@ class SwarmCoordinator(QObject):
                 reply = json.dumps(proposal)
             else:
                 reply = text
-                call = self.tools.parse(role, reply, event.get("tool_calls"))
+                call = self.tools.parse(role, reply, event.get("tool_calls"),
+                                        diagnostics=self._diagnostic_offers.get(role, ()))
                 if call:
                     self._release(role)
                     step.update(status="running", output="")
@@ -2036,6 +2066,8 @@ class SwarmCoordinator(QObject):
             message = str(error)
             if step["hit_token_limit"]:
                 message += " The response reached its token limit."
+                if role in self.tools.file_targets:
+                    message += " Retry with a shorter complete file. No comments or markdown."
             if self._goal and role in self._goal.fulfilled_image_requests:
                 # This turn consumed the single authorized delivery. Keep the
                 # model's reply for inspection; a text-only retry cannot see the pixels.
@@ -2043,7 +2075,15 @@ class SwarmCoordinator(QObject):
                 self._failed(role, client, "The image was shared once, but the model did not return a usable "
                              "visual observation. " + message)
                 return
-            if not self._goal and role not in self._preset_corrections:
+            if (isinstance(error, ToolBudgetExhausted) and self._goal
+                    and (role in self._goal.invalid or self._goal.free_turns(role) <= 0)):
+                self._goal.tool_limit(role)
+            elif (self._goal and step["parent"] and role in self.tools.file_targets
+                  and (step["hit_token_limit"] or isinstance(error, FileRequestError))
+                  and (role in self._goal.invalid or self._goal.free_turns(role) <= 0)):
+                self._goal.incomplete(role, "Incomplete. The file request was rejected or cut short. "
+                                      "The last action did not run. Inspect the file before relying on it.")
+            elif not self._goal and role not in self._preset_corrections:
                 self._preset_corrections[role] = message
                 step.update(status="pending", output="")
             elif not self._goal or not self._goal.recover(role, message):
@@ -2069,7 +2109,10 @@ class SwarmCoordinator(QObject):
         self._steps[role].update(status="pending", output="")
         if self._goal:
             self._goal.private_sources.add(role)
-            self._resume_agent = role
+            # Command receipts are per role. Let the least-served ready peer
+            # work before a retry (e.g. the worker creating the missing file).
+            # Keep the direct handoff for single-delivery reads and reviews.
+            self._resume_agent = None if self.tools.history[-1]["name"] == "run_command" else role
         self._advance()
 
     def _preset_action(self, role, reply, rate):
@@ -2343,6 +2386,7 @@ class SwarmCoordinator(QObject):
 
     def _release(self, role):
         client = self._clients.pop(role)
+        self._diagnostic_offers.pop(role, None)
         self.progress.emit(role, "")
         self._goal_replies.pop(role, None)
         self._retain_thinking(role)
@@ -2380,6 +2424,8 @@ class SwarmCoordinator(QObject):
             step["output"] = append_sources(step["output"], self._web_search)
         if self.account_tools is not None and self._account_names is not None:
             self.account_tools.clear()
+        if status == "completed" and self.tools.website_checks is not None and self.tools.access_current():
+            self._verification = self.tools.website_checks.assessment()
         self.tools.clear()
         self._search_cancel.set()
         self._web_job.cancel()

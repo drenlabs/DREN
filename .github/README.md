@@ -4,11 +4,11 @@ DREN is a Python and Qt desktop app for running AI agents and inspecting languag
 
 [Download DREN](https://drenlabs.github.io/#downloads) · [Setup guide](https://drenlabs.github.io/assets/documentation.html#install) · [Release history](../RELEASES.md) · [Contribute](../CONTRIBUTING.md)
 
-Browse [application commits](https://github.com/drenlabs/DREN/commits/main/), compare [2.68.39 with 2.68.46](https://github.com/drenlabs/DREN/compare/v2.68.39-beta.1...v2.68.46-beta.1), or [open a pull request](https://github.com/drenlabs/DREN/compare). The first four versions were imported from the published source archives. Each import shows the changes since the previous public beta.
+Browse [application commits](https://github.com/drenlabs/DREN/commits/main/), compare [2.68.46 with 2.68.47](https://github.com/drenlabs/DREN/compare/v2.68.46-beta.1...v2.68.47-beta.1), or [open a pull request](https://github.com/drenlabs/DREN/compare). The first four versions were imported from the published source archives. Each import shows the changes since the previous public beta.
 
 ## Run from source
 
-The latest imported release is the [2.68.46 public beta](https://github.com/drenlabs/drenlabs.github.io/releases/tag/v2.68.46-beta.1). Use Git and standard 64-bit CPython 3.11–3.14 with pip and venv. The first install needs internet access. You can open the desktop without a model or API account.
+The latest release is the [2.68.47 public beta](https://github.com/drenlabs/drenlabs.github.io/releases/tag/v2.68.47-beta.1). Use Git and standard 64-bit CPython 3.11–3.14 with pip and venv. The first install needs internet access. You can open the desktop without a model or API account.
 
 ```sh
 git clone https://github.com/drenlabs/DREN.git
@@ -48,7 +48,7 @@ Replace `-3.13` with your installed Python version. For a first conversation, op
 
 Run the [offline desktop check](../packaging/smoke_desktop.py) with the same environment you created above. On Linux and macOS, run `.venv/bin/python -B packaging/smoke_desktop.py`. On Windows, run `.\.venv\Scripts\python.exe -B packaging\smoke_desktop.py`. It checks startup, navigation, the chat composer, icons, and PDF and image support without calling a model.
 
-[Report a reproducible issue](https://github.com/drenlabs/DREN/issues) or follow the [contribution guide](../CONTRIBUTING.md) to propose a fix. The [original release README](../README.md) covers optional runtimes, platform limitations and data sharing.
+[Report a reproducible issue](https://github.com/drenlabs/DREN/issues) or follow the [contribution guide](../CONTRIBUTING.md) to propose a fix. The [release README](../README.md) covers optional runtimes, platform limitations and data sharing.
 
 ## License
 

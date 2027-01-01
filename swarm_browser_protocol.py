@@ -43,6 +43,76 @@ _VISIBLE_QUESTION = re.compile(
     r"(?:browser |web )?(?:page|website|site|tab)(?: open in DREN)?[.!?]*", re.I)
 _CURL = re.compile(_POLITE + r"(?:(?:use|call|run|invoke|execute) +(?:the +)?)?curl(?:\.exe)?(?=\s|$)", re.I)
 
+# Match the deliverable. Creating a summary *of* a website or copying *from*
+# one still requires untrusted input. Keep the verb and target in one clause.
+_WEB_PROJECT = re.compile(
+    r"\b(?:(?P<create>build|create|make|code|implement|write|design|develop|scaffold|rebuild|redesign)"
+    r"|edit|update|change|modify|fix|style|refactor|improve|add|remove)[ \t]+"
+    r"(?P<description>(?:[\w’'-]+(?:\.[\w-]+)*[ \t]+){0,9}?)"
+    r"(?P<target>web ?(?:site|page)s?)\b", re.I)
+_WEB_INPUT = re.compile(
+    r"\b(?:browser|tabs?|web ?sites?|web ?pages?|open_url|read_(?:web_)?tab|navigate_web_tab|"
+    r"(?:current|visible|selected|active|open|linked|reference|this|that) (?:site|page)|"
+    r"visit|browse|navigate to|go to|search (?:the )?web|look up|"
+    r"(?:open|read|inspect|review|check|summari[sz]e|describe|extract from) (?:the |a |this )?(?:page|site|link|url|it))\b"
+    r"|://", re.I)
+_FILE_REPAIR = re.compile(
+    r"(?:^|[.!?\n])\s*" + _POLITE + r"(?:only )?(?:fix|repair|edit|debug|correct|update)\s+"
+    r"(?:(?:our|my|the|local|this)\s+){0,2}[\w./-]+\.(?:[cm]?js|css|html?)\b", re.I)
+_WEB_ARTIFACT = re.compile(r"\b(?:[\w.-]+\.(?:html?|css|[cm]?js)|HTML app|web app)\b", re.I)
+_AUTHOR = re.compile(r"\b(?:build|create|implement|edit|fix|update|write|make|develop|generate)\b", re.I)
+_CODE_INTERACTION = re.compile(
+    r"\b(?:(?:click|scroll|select)[ -](?:event[ -])?(?:handlers?|listeners?|callbacks?)|"
+    # Event descriptions in UI briefs. Do not consume the next instruction.
+    r"on[ \t]+(?:(?:each|every|a)[ \t]+)?(?:click|scroll)"
+    r"(?=[ \t]*(?:[,.:;!?]|$)|[ \t]+(?:set|change|toggle|update|show|hide|display|switch|reset)\b)|"
+    r"scroll behaviou?r|scroll-(?:behavior|snap-(?:type|align|stop)|margin|padding|timeline)|"
+    r"user-select|overflow(?:-[xy])?[ \t]*:[ \t]*scroll)\b", re.I)
+_BROWSER_SYMPTOM = re.compile(
+    r"(?:^|[.!?\n])\s*(?:the |my )?browser (?:can(?:not|'t)? (?:display|load|show|render)|"
+    r"displays|loads|shows|reports|renders|throws)\b|"
+    r"\b(?:do not|don't|never) claim (?:that )?you ran (?:the |a )?browser test\b", re.I)
+_TAB_INPUT = re.compile(
+    r"\b(?:browser tab|web tab|"
+    r"(?:read|inspect|summari[sz]e|describe|use|using|from) (?:the |a |this )?"
+    r"(?:(?:current|selected|visible|active|open) )?tab|"
+    r"(?:what|inspect|read|view|open|check) (?:the |my )?browser)\b", re.I)
+
+
+def _file_project(task):
+    return bool(_FILE_REPAIR.search(task) or (_WEB_ARTIFACT.search(task) and _AUTHOR.search(task)))
+
+
+def local_website_task(task):
+    """A site to implement, without a browser, reference URL or live page to read."""
+    project = _WEB_PROJECT.search(task)
+    if project:
+        if re.search(r"\b(from|using|based|like|about|then|read|open|inspect|check|visit|live|visible|current)\b",
+                     project["description"], re.I):
+            return False
+        if project["create"] and re.search(r"\b(of|on|for|and)\b", project["description"], re.I):
+            return False
+        rest = task[:project.start("target")] + " " + task[project.end():]
+    elif _file_project(task):
+        # A browser symptom in a local repair brief is not a request to
+        # inspect a page. Ignore only these phrases and literal JS event names.
+        rest = _BROWSER_SYMPTOM.sub(" ", task)
+        rest = re.sub(r"\bread it (?:first )?with cat\b", "", rest, flags=re.I)
+        rest = re.sub(r"""\baddEventListener\(\s*(['"])(?:click|scroll|select)\1""", "", rest)
+    else:
+        return False
+    # Descriptions of the end user's interactions are part of the UI spec.
+    # Preserve direct commands like "click the link" as requests to navigate.
+    controls = re.sub(r"\b(?:click counter|scroll animation|(?:users?|players?|visitors?) "
+                      r"(?:can |should |will )?(?:click|scroll|press|select))\b", "", rest, flags=re.I)
+    # Only ignore the matched JS or CSS term. A second instruction to
+    # navigate or operate a page still makes the entire turn browser-only.
+    if _WEB_INPUT.search(rest) or INTERACTION.search(_CODE_INTERACTION.sub(" ", controls)):
+        return False
+    # A bare reference domain can occur mid-brief or beside local filenames.
+    # Do not interpret index.html, style.css or script.js as destinations.
+    return not any(m[1].lower() in _BARE_SUFFIXES for m in re.finditer(r"(?<=\w)\.([a-z]+)\b", task, re.I))
+
 
 def visible_web_question(task):
     """A short request for the contents of the selected web page, without a second action."""
@@ -122,9 +192,15 @@ def browser_task(task):
         return True
     if (direct_click(task) and re.search(r"\b(?:button|link)\b", task, re.I)):
         return True
-    if not BROWSER_INTENT.search(task):
+    if not BROWSER_INTENT.search(task) and not _file_project(task):
         return False
-    if READ_REQUEST.match(task) or INTERACTION.search(task):
+    if local_website_task(task):
+        return False
+    # A mixed brief can name a tab reader, reference domain or live page
+    # without saying "browser". Don't pair that input with a file writer.
+    if _file_project(task):
+        return True
+    if READ_REQUEST.match(task) or INTERACTION.search(task) or _TAB_INPUT.search(task):
         return True
     if re.search(r"(?i)^\s*(?:(?:what|which)\b.*\b(?:tools?|access|permissions?|capabilities)\b"
                  r"|(?:do you have|have you got)\b.*\b(?:access|tools?)\b"

@@ -496,11 +496,21 @@ def _validate_argument(value, schema, path="arguments", depth=0):
         raise ValueError("Choose a supported value for " + path + ".")
 
 
+def provider_arguments(name, arguments):
+    """Some models emit null for omitted optional command fields. Keep the
+    registry strict for required fields, unknown keys and every other value."""
+    if name != "run_command" or not isinstance(arguments, dict):
+        return arguments
+    return {key: value for key, value in arguments.items()
+            if value is not None or key not in ("cwd", "timeout_seconds")}
+
+
 def agent_command_context(chat):
     """Built only by the active conversation after checking its tool grant."""
     from uuid import uuid4
+    folder = getattr(chat.harness, "host_directory", "") or chat.harness.workspace_path or Path.home()
     return {"command_grant": True, "workspace_policy": "full", "workspace_id": uuid4().hex,
-            "workspace_path": str(chat.harness.workspace_path or Path.home())}
+            "workspace_path": str(folder)}
 
 
 def _run_command(arguments, context):

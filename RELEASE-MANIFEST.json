@@ -6,8 +6,8 @@
       "size": 35147
     },
     "README.md": {
-      "sha256": "de3b17abcc0964d2d23156f6ad4a9e91a69e0f77c52882421b84747f744eec28",
-      "size": 6247
+      "sha256": "b59fb0dde8e2e54cd7113f8dc007184edae69e71fa32af427080f0693db15bb4",
+      "size": 6207
     },
     "access_catalog.py": {
       "sha256": "cbbef62a5e7d5d4d809074169dc832295a775b0d1051e3cc728aa3073ddc4e34",
@@ -34,8 +34,8 @@
       "size": 29202
     },
     "ai_tools.py": {
-      "sha256": "e80e4a00c68febfd7143b69e50c6f7224112c68a3bd02a6026947273f8dd95fd",
-      "size": 34477
+      "sha256": "603b1a2aa579c8db3db3cb238a2c5bf30efc48a35c59df43a55525920e38beff",
+      "size": 34966
     },
     "ai_tools_view.py": {
       "sha256": "27e78287b0a8ce5ef5bd77192fd548e4bcd581b0576eac355d1ae4d6388b3327",
@@ -46,7 +46,7 @@
       "size": 4931
     },
     "app.py": {
-      "sha256": "a00d97fbb4dd4e7ad3c48cf7dc12c2394ec5ff82b23720132a7bacd341158089",
+      "sha256": "9e54a9e3caea16f99405a1b948b1002beabbb82dac1174247a18585105e3ae26",
       "size": 201340
     },
     "appearance_controls.py": {
@@ -170,8 +170,8 @@
       "size": 10976
     },
     "chat_view.py": {
-      "sha256": "c7da5b453a9c2e934fd9b21b240c46bb345c770f096d9b70191a79733a46c5c2",
-      "size": 286512
+      "sha256": "0338c75b1f139f0ded1b04f097307289a1b7c4bff26901d03e6caad6e6a3eea8",
+      "size": 287188
     },
     "chat_workers.py": {
       "sha256": "05911f1044167913100a1d8da0bd28d444b1436c037d8297cf3572402744a279",
@@ -194,8 +194,8 @@
       "size": 26303
     },
     "codex_account_chat.py": {
-      "sha256": "82b9f1c36a901fdd59876ae51fd21ddac17bb059fa13683780baeec254a875cc",
-      "size": 37205
+      "sha256": "f9f3f19e8daa08ee01430464617d0107ef93cc7f7dbfebb788963e7334c2aee4",
+      "size": 37275
     },
     "command_palette.py": {
       "sha256": "f6bd2687d8158dc83d8cce0ead5cbdac6dba3eef822edbf6b76f0dbc09b40efa",
@@ -282,8 +282,8 @@
       "size": 66513
     },
     "goal_swarm.py": {
-      "sha256": "89ee36e269a211ff39bb64971843c8c4b2130da3b923191d5b15614460dbc421",
-      "size": 36123
+      "sha256": "550626a5d6e5dc868f772bc9f02fe5ec407a4463d3c12d0689dd97641fa438a3",
+      "size": 39299
     },
     "google_plugin_auth.py": {
       "sha256": "e5beb9f547f2b76e6c4a6f97be4f1cfd6780bd7a5ebdce356bcc9b7803eeda7f",
@@ -306,8 +306,8 @@
       "size": 7108
     },
     "harness_dispatch.py": {
-      "sha256": "7cad6b72506ee0a3e56b3ea85735d7100c02a39ca2277af8493ce97c7da62b6e",
-      "size": 12036
+      "sha256": "f7e865d115724f1c00a0164b5feb6ccc317710c770b7c126ca85e5b2a9760d8b",
+      "size": 12263
     },
     "harness_inspector.py": {
       "sha256": "998dd99319e140c4a47b81f5559c68f02c27ce9e229a95d1f0a7f35546693c81",
@@ -362,7 +362,7 @@
       "size": 2113
     },
     "install.py": {
-      "sha256": "bbac9732d70c915b25f837f9bbdfa9b48e077646cb81b470de05861d5c4195da",
+      "sha256": "61e9e5901810e31a5d73552e99ae3c27c977e5b5531d90a9a582b50bcf418c46",
       "size": 11539
     },
     "interface_detail.py": {
@@ -534,8 +534,8 @@
       "size": 7121
     },
     "packaging/public_files.py": {
-      "sha256": "3ea902bc524968923ae1c11a536fe92a31c14e7394c8611d8711243a153c6cc0",
-      "size": 5932
+      "sha256": "d1b7b64efda8dbf3108c0916a21b23cf3f99171b80fd51858d43fc825705fb49",
+      "size": 5959
     },
     "packaging/public_release.py": {
       "sha256": "7ea0e282ab0436f1239dc27c0f88af819a3a7db3ef7d14dafa1af3add66601c2",
@@ -690,8 +690,8 @@
       "size": 58016
     },
     "swarm_browser_protocol.py": {
-      "sha256": "981802c6de8dce8a08c3f8cdfd0aaaf3de418a147868e6653d7804ee403ed3e2",
-      "size": 16586
+      "sha256": "aa4e930e6fb43ba901c9ebab9c3e5715d5c7acc5f52fabe31e93975c7ae7ff7a",
+      "size": 21246
     },
     "swarm_bubble.py": {
       "sha256": "b7fc4af33030dd90b8d8f6d1f7de4e29c9b2d17acf27792ef95a051b3214d8ca",
@@ -718,12 +718,16 @@
       "size": 9582
     },
     "swarm_engine.py": {
-      "sha256": "354c9e8e94165e58aced2a05d12353f77c1581d02ad7e3ad6e7558c102810008",
-      "size": 142566
+      "sha256": "38c3dbf8e9d56725b81d7656a4daffc4c07d800a5d776d16dc59bf70b91cb884",
+      "size": 145777
     },
     "swarm_file_view.py": {
       "sha256": "9d3d3b2beaf751e7872d39bfea0cb2727fdc0f350465e0b2a3926ccfc1234f7a",
       "size": 33611
+    },
+    "swarm_file_write.py": {
+      "sha256": "cd3710d5eca5d39d8ebdf2d5d313fa4e33ab1f1d21e053c811fb0fee109dd22f",
+      "size": 6626
     },
     "swarm_handoff.py": {
       "sha256": "53e77b9079c3411117a1eaf31934f2e557a91e1d917a2954bd7fe0249acb10f8",
@@ -766,8 +770,8 @@
       "size": 15575
     },
     "swarm_tools.py": {
-      "sha256": "c5ea0837dff15570c1dd1e7a7a69aa7ab800cac48400d8d84cc1acf8462be741",
-      "size": 23463
+      "sha256": "1a53b461b4d06417c0827fd3762bd942a998596ada45238d29a0024bf5b56918",
+      "size": 33826
     },
     "swarm_transition.py": {
       "sha256": "c90e557172075e42c5b56542b3b4e1414ca39588d85d416913f053a9d23fae51",
@@ -876,5 +880,5 @@
   },
   "license": "GPL-3.0-only",
   "target": "source",
-  "version": "2.68.46"
+  "version": "2.68.47"
 }
