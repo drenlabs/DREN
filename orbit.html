@@ -5,19 +5,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0a0910">
-<meta property="og:title" content="One AI agent or four?">
-<meta property="og:description" content="The same local 4B model takes on three broken buttons. Replay each repair, then try your own.">
+<meta property="og:title" content="Orbit — Fix the gallery">
+<meta property="og:description" content="Compare one Qwen3 4B agent with four on the same repair, or test your own model.">
 <meta property="og:image" content="https://drenlabs.github.io/orbit-preview.png">
-<meta property="og:image:alt" content="The Orbit planet gallery with three broken button bindings">
+<meta property="og:image:alt" content="Orbit’s planet gallery and its three broken controls">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://drenlabs.github.io/orbit.html">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>One AI agent or four? Repair Orbit with DREN</title>
-<meta name="description" content="Try a broken planet gallery, replay one local Qwen3 4B agent and a team of four fixing it, then test your own model’s repair.">
+<title>Orbit — Fix the gallery | DREN</title>
+<meta name="description" content="Fix the arrows and bookmark in Orbit. Replay one or four agents using Qwen3 4B, or try your own model.">
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--fg:#faf7ff;--sub:#c1bacd;--faint:#a6a0b7;--line:#ffffff20;--pink:#ff98d3;--pass:#8dedce;--focus:#e9b0ff}
-body{margin:0;background:radial-gradient(ellipse 77% 84% at 15% 12%,#2918305f,transparent 83%),#0a0910;color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+body{margin:0;background:radial-gradient(ellipse 77% 84% at 15% 12%,#2918305f,transparent 83%),#0a0910;color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;min-height:100svh;display:flex;flex-direction:column}
 button,a,summary{color:inherit;font:inherit;cursor:pointer;touch-action:manipulation}
 a{color:var(--pink);text-underline-offset:.22em}
 button{background:none;border:none;padding:0}
@@ -28,29 +28,26 @@ button:disabled{opacity:.48;cursor:default}
 svg{width:1.28em;height:1.28em;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
 h1,h2,p{margin:0}
 h1,h2,.world-name,.wordmark{font-weight:600;letter-spacing:-.052em;line-height:1.1}
-body>header,main,body>footer{width:min(1170px,90%);margin:auto}
-body>header,.line,.actions,.world-info,body>footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+body>header,main{width:min(1170px,90%);margin-inline:auto}
+body>header,.line,.actions,.world-info{display:flex;align-items:center;justify-content:space-between;gap:12px}
 body>header{padding:19px 0;min-height:72px}
-.wordmark{display:inline-flex;align-items:center;gap:9px;letter-spacing:.05em;font-weight:750;font-size:18px;text-decoration:none;color:var(--fg)}
-.wordmark svg{width:35px;height:35px;stroke:none}
-header nav{display:flex;align-items:center;gap:25px;font-size:14px}
-header nav button{color:var(--sub);padding:10px 0}
+.wordmark{display:inline-flex;align-items:center;gap:1px;letter-spacing:.01em;font-weight:700;font-size:19px;text-decoration:none;color:var(--fg)}
+.wordmark svg{width:32px;height:32px;stroke:none}
+header nav{font-size:14px}
 .pill,.primary{display:inline-flex;align-items:center;justify-content:center;gap:.55em;border-radius:99px;min-height:40px;padding:.54em 1.12em;color:#fff;text-decoration:none;background:#ffffff0c;border:1px solid #ffffff29;font-weight:550;line-height:1.3;transition:background .16s,border-color .16s}
 .pill:hover{background:#ffffff18;border-color:#ffffff47}
 .pill svg{width:1.04em;height:1.04em}
-main{padding:clamp(7px,2vh,32px) 0 10px}
-h1{font-size:clamp(38px,5.2vw,75px);letter-spacing:-.062em}
-.intro{color:var(--sub);font-size:clamp(16px,1.6vw,21px);letter-spacing:-.018em;margin:13px 0 clamp(19px,3.2vh,37px);text-wrap:pretty}
+main{margin-block:auto;padding:20px 0 clamp(36px,9vh,102px)}
+h1{font-size:clamp(27px,2.8vw,38px);letter-spacing:-.048em}
 .stage{display:grid;grid-template-columns:minmax(0,1.58fr) minmax(342px,1fr);gap:clamp(26px,4vw,64px);align-items:center}
-.gallery{--tint:#f2a1da;position:relative;isolation:isolate;overflow:hidden;border-radius:26px;box-shadow:0 25px 70px #0005,0 2px 5px #0005;background:#0b0915;min-height:422px;aspect-ratio:1.38;width:100%;align-self:stretch;max-height:620px}
+.gallery{--tint:#f2a1da;position:relative;isolation:isolate;overflow:hidden;border-radius:26px;box-shadow:0 25px 70px #0005,0 2px 5px #0005;background:#0b0915;min-height:420px;aspect-ratio:1.34;width:100%;align-self:stretch;max-height:620px}
 .gallery::after{content:"";position:absolute;inset:0;border:1px solid #ffffff26;box-shadow:inset 0 1px 0 #ffffff1a;border-radius:inherit;pointer-events:none}
 .gallery canvas{display:block;position:absolute;inset:0;width:100%;height:100%;z-index:-2}
 .gallery::before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#080613ee 0%,#08061366 17%,transparent 34%,transparent 82%,#06051355);z-index:-1}
 .gal-top,.world-info{position:absolute;inset-inline:clamp(19px,2.35vw,34px)}
-.gal-top{top:23px;display:flex;align-items:center;justify-content:space-between}
+.gal-top{top:23px}
 .gal-top strong{display:flex;align-items:center;gap:8px;letter-spacing:-.035em;font-size:20px;font-weight:590}
 .gal-top svg{width:27px;height:27px;stroke:var(--tint);stroke-width:1.25}
-#counter{color:#e9e3f3;font-size:14px;font-variant-numeric:tabular-nums}
 .world-info{bottom:clamp(18px,2.45vw,34px);align-items:flex-end}
 .world-name{font-size:clamp(32px,3.8vw,57px);font-weight:520;text-shadow:0 2px 14px #0006}
 #dots{display:flex;gap:6px;margin:14px 0 4px}
@@ -71,75 +68,85 @@ button:active{transform:scale(.97)}
 .choices button:hover{background:#ffffff08;color:white}
 .choices button[aria-pressed="true"]{color:white;background:linear-gradient(110deg,#6838699c,#453c708f);box-shadow:inset 0 0 0 1px #ffffff20,inset 0 1px 0 #ffffff20,0 3px 9px #0003}
 .choices svg{width:13px;height:13px;fill:currentColor;stroke:none}
-.score-line{margin:24px 0 6px;min-height:36px;flex-wrap:wrap}
-h2{font-size:clamp(24px,2.3vw,31px);letter-spacing:-.04em;font-weight:560}
-#live-source{font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+.score-line{align-items:baseline;gap:8px;flex-wrap:wrap}
+#score{font-size:14px;font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap}
+h2{font-size:clamp(23px,2.2vw,29px);letter-spacing:-.04em;font-weight:560}
+.recordings{margin-top:19px;color:var(--sub);font-size:14px}
+#method{padding:9px 0 9px 8px;color:var(--pink);line-height:1.45}
 ul{padding:0;margin:0;list-style:none}
 #checks li{display:flex;align-items:center;gap:12px;min-height:49px;border-bottom:1px solid var(--line);font-weight:500}
-#checks li>span{display:flex;color:#ffa7bc;width:18px}
+#checks li>span:not(.sr){display:flex;color:#ffa7bc;width:18px}
 #checks li.pass>span{color:var(--pass)}
 #checks code{margin-left:auto;color:var(--sub);font-size:14px;letter-spacing:-.02em}
 #checks del{color:#a69aab;font-size:.93em}
 #checks b{font-weight:500;color:var(--pass)}
 #checks li:not(.pass) b{color:#ffacc7}
-.playback{margin:20px 0 16px;min-height:76px}
-#label{font-weight:600;font-size:16px;letter-spacing:-.018em}
-#detail,.help{font-size:14px;color:var(--sub);line-height:1.48;margin-top:5px}
-#detail{font-variant-numeric:tabular-nums}
-#detail code{color:var(--pink)}
+.playback{margin:10px 0 8px;min-height:51px;color:var(--sub);font-size:15px;line-height:1.45;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#label:not(:empty){color:var(--fg);font-weight:550}
+#label:not(:empty)+#detail:not(:empty){margin-top:2px}
+.playback .line{gap:8px}
 .play-icon,.close{width:34px;height:34px;flex-shrink:0}
 .play-icon svg{width:17px;height:17px}
-.track{display:flex;gap:4px;height:4px;margin:8px 0 7px}
+.track{display:flex;gap:4px;height:3px;margin-top:6px}
 .track i{flex:1;background:#ffffff16;border-radius:4px}
 .track i.on{background:linear-gradient(90deg,#9c7eff,#fc99cb)}
 .primary{min-height:46px;color:#1d0d25;border:1px solid #ffdbf194;background:linear-gradient(106deg,#ffabd3,#d0adff);font-weight:620;letter-spacing:-.015em}
 .primary:hover{color:#100d19;background:linear-gradient(110deg,#ffc3e6,#dfc2ff)}
 #own{width:100%}
-.ctas{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.ctas{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:18px}
 #export{min-height:45px;white-space:nowrap;font-size:14px}
 .ctas #own{flex:1;white-space:nowrap}
-body>footer{margin:clamp(12px,2.5vh,32px) auto 0;padding:13px 0 18px;border-top:1px solid var(--line);color:var(--faint);font-size:14px;flex-wrap:wrap}
-footer button{color:var(--pink);padding:6px 0}
 dialog{color:inherit;width:min(620px,94vw);padding:clamp(18px,3vw,30px);border-radius:24px;box-shadow:0 20px 110px #000b;background:linear-gradient(145deg,#221d2e,#14121c 65%);border:1px solid #ffffff2e;max-height:88dvh;overscroll-behavior:contain}
 dialog::backdrop{background:#050410bf;backdrop-filter:blur(9px)}
 dialog p{color:var(--sub);margin:13px 0;font-size:15px}
-dialog h3{margin:22px 0 8px;font-size:18px;letter-spacing:-.025em}
+dialog details{border-top:1px solid var(--line)}
+dialog summary{padding:12px 0;color:var(--pink)}
+dialog details p{margin-top:0}
+dialog details pre{margin:0 0 12px}
+#data,.copy-row{margin-top:18px}
+.copy-row{position:relative}
+.copy-row details{border:0}
+.copy-row summary{margin-left:135px}
+.copy-row #copy{position:absolute;left:0;top:0}
+.copy-row pre{margin-top:8px}
+#runs table{margin:0 0 16px}
+#manual label{margin-top:16px}
+#manual small{color:var(--sub);display:block;font-size:13px;margin-top:8px}
 pre,textarea{white-space:pre-wrap;overflow-wrap:anywhere;background:#0807119e;border:1px solid var(--line);border-radius:12px;padding:12px;font:13px/1.52 ui-monospace,monospace;color:#e4d7f2;max-height:190px;overflow:auto;user-select:text}
-summary{color:var(--pink);padding:8px 0}
 table{border-collapse:collapse;font-size:14px;width:100%;text-align:right;font-variant-numeric:tabular-nums}
 th,td{padding:10px 4px;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child{text-align:left}
 td{color:var(--sub)}
 textarea{width:100%;resize:vertical;font-size:15px;min-height:96px;display:block}
-label{display:block;font-weight:550;margin:19px 0 8px}
+label{display:block;font-weight:550;margin-bottom:8px}
 #error{color:#ffabc3}
 #apply{margin-top:14px;width:100%}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;clip-path:inset(100%);overflow:hidden}
-.desktop body>header,.desktop footer,.desktop .ctas{display:none}
-.desktop main{padding:18px 0;width:94%;margin-block:auto}.desktop body{display:flex;flex-direction:column}
-.desktop h1{font-size:34px}
-.desktop .intro{font-size:16px;margin:7px 0 15px}
-.desktop .gallery{min-height:384px}
+.desktop body>header,.desktop .ctas,.desktop #data{display:none}
+.desktop main{padding:16px 0;width:94%}
+.desktop .gallery{min-height:366px}
 .desktop .stage{gap:29px}
-.desktop .playback{margin-bottom:0}
+.desktop h1{font-size:27px}
+.desktop .playback{font-size:14px;min-height:46px}
+.desktop .recordings{margin-top:14px}
 @media(max-width:920px){.stage{grid-template-columns:minmax(0,1.25fr) minmax(310px,1fr);gap:22px}.gallery{min-height:400px}.gal-top,.world-info{inset-inline:18px}.actions{gap:5px}#save{margin-left:0}.ctas{gap:5px}.ctas button{padding-inline:12px}}
 @media(max-width:760px){
- body>header,main,body>footer,.desktop main{width:min(92%,540px)}body>header{padding:12px 0;min-height:60px}
+ body>header,main,.desktop main{width:min(92%,540px)}body>header{padding:12px 0;min-height:60px}
  .stage{display:flex;flex-direction:column;align-items:stretch;gap:15px}
  .gallery,.desktop .gallery{min-height:232px;max-height:360px;aspect-ratio:1.36;border-radius:19px}
- main{padding-top:3px}.gal-top{top:14px}.gal-top strong{font-size:17px}.gal-top svg{width:21px;height:21px}.wordmark{font-size:16px;gap:5px}
- header nav{gap:14px;font-size:13px}.intro,.desktop .intro{margin:7px 0 13px;font-size:15px}.score-line{margin:12px 0 0}
- h2{font-size:24px}#checks li{min-height:41px}.playback{min-height:0;margin:15px 0}.actions button{width:43px;height:43px}.world-name{font-size:30px}
- #dots{margin-top:8px}.gal-top,.world-info{inset-inline:15px}.world-info{bottom:15px}body>footer{gap:4px;margin-top:16px}#checks code{font-size:13px}
+ main,.desktop main{padding:8px 0 18px}.gal-top{top:14px}.gal-top strong{font-size:17px}.gal-top svg{width:21px;height:21px}.wordmark{font-size:17px}.wordmark svg{width:29px}
+ header nav{font-size:13px}.recordings,.desktop .recordings{margin-top:8px}.ctas{margin-top:12px}
+ h2{font-size:24px}#checks li{min-height:41px}.playback,.desktop .playback{min-height:44px;margin:7px 0 3px;font-size:14px}.actions button{width:43px;height:43px}.world-name{font-size:30px}
+ #dots{margin-top:8px}.gal-top,.world-info{inset-inline:15px}.world-info{bottom:15px}#checks code{font-size:13px}
  .desktop .stage{gap:14px}.desktop .gallery{max-height:295px}
 }
-@media(max-width:380px){.wordmark{font-size:15px}.wordmark svg{width:28px}header nav{gap:10px}.world-name{font-size:26px}.choices button{font-size:14px}.actions button{width:40px;height:40px}.ctas #own{font-size:14px}}
+@media(max-width:380px){.wordmark{font-size:15px}.wordmark svg{width:28px}#score{font-size:13px}h1,.desktop h1{font-size:24px}.copy-row summary{margin-left:120px}.world-name{font-size:26px}.choices button{font-size:14px}.actions button{width:40px;height:40px}.ctas #own{font-size:14px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
 <header>
-<a class="wordmark" href="https://drenlabs.github.io/" aria-label="DREN Labs"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256" fill="none" role="img" aria-labelledby="d-title">
+<a class="wordmark" href="https://drenlabs.github.io/" aria-label="DREN Labs"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256" fill="none" role="img" aria-labelledby="d-title">
   <title id="d-title">DREN — open ribbon D in neon pink and electric violet</title>
   <defs>
     <linearGradient id="ribbon" x1="113" y1="42" x2="128" y2="216" gradientUnits="userSpaceOnUse">
@@ -172,18 +179,16 @@ label{display:block;font-weight:550;margin:19px 0 8px}
   <path d="M26 114H174L170 119H36Z" fill="#ffb2e6" opacity=".85"/>
   <path d="M26 140H155L174 114L153 135H32Z" fill="#67229f" opacity=".75"/>
   <path d="M27 114.7H172M46 183.6H140" stroke="#ffdbfa" stroke-opacity=".65" stroke-width="1.15"/>
-</svg>DREN</a>
-<nav><button id="method">Run details</button><a class="pill" href="https://drenlabs.github.io/#downloads">Get DREN <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></a></nav>
+</svg>REN</a>
+<nav><a class="pill" href="https://drenlabs.github.io/#downloads">Download DREN <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></a></nav>
 </header>
 <main>
-<h1>One agent or four?</h1>
-<p class="intro">Can one local 4B model fix three broken buttons? Try it solo and with a team.</p>
 <div class="stage">
 <section class="gallery" aria-label="Orbit gallery">
   <canvas id="cosmos" aria-hidden="true"></canvas>
-  <div class="gal-top"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><ellipse cx="12" cy="12" rx="12.5" ry="3.6" transform="rotate(-32 12 12)"/></svg>Orbit</strong><span id="counter"></span></div>
+  <div class="gal-top"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><ellipse cx="12" cy="12" rx="12.5" ry="3.6" transform="rotate(-32 12 12)"/></svg>Orbit</strong></div>
   <div class="world-info">
-    <div><div aria-live="polite" class="world-name" id="name"></div><div id="dots" aria-hidden="true"><span></span><span></span><span></span></div></div>
+    <div><div aria-live="polite" class="world-name"><span id="name"></span><span class="sr" id="counter"></span></div><div id="dots" aria-hidden="true"><span></span><span></span><span></span></div></div>
     <div class="actions">
       <button id="previous" title="Previous planet" aria-label="Previous planet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button>
       <button id="next" title="Next planet" aria-label="Next planet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5 7 7-7 7"/></svg></button>
@@ -192,42 +197,50 @@ label{display:block;font-weight:550;margin:19px 0 8px}
   </div>
   <div id="result" role="status"></div>
 </section>
-<section class="controls" aria-label="Repair comparison">
-  <div class="choices" role="group" aria-label="Choose a version">
-    <button id="original" aria-pressed="true">Broken</button>
+<section class="controls" aria-labelledby="title">
+  <div class="line score-line"><h1 id="title">Fix the gallery</h1><span id="score" role="status"></span></div>
+  <div class="playback" role="status" aria-atomic="true">
+    <div class="line">
+      <div><div id="label"></div><p id="detail"></p></div>
+      <button class="play-icon" id="replay" hidden aria-label="Replay repair"></button>
+    </div>
+    <div class="track" hidden></div>
+  </div>
+  <ul id="checks"></ul>
+  <div class="line recordings"><span id="recorded-model">Qwen3 4B replays</span><button id="method" aria-haspopup="dialog">Run details</button></div>
+  <div class="choices" role="group" aria-labelledby="recorded-model">
+    <button id="original" aria-pressed="true">Original</button>
     <button id="solo" aria-pressed="false" title="Replay one agent"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2l11 6L3 14Z"/></svg>1 agent</button>
     <button id="team" aria-pressed="false" title="Replay four agents"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2l11 6L3 14Z"/></svg>4 agents</button>
   </div>
-  <div class="line score-line"><h2 id="score"></h2><span id="live-source"></span></div>
-  <ul id="checks"></ul>
-  <div class="playback" role="status" aria-atomic="true">
-    <div class="line"><div id="label"></div><button class="play-icon" id="replay" hidden aria-label="Replay repair" title="Replay repair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg></button></div>
-    <div class="track" hidden></div>
-    <p id="detail"></p>
-  </div>
-  <div class="ctas"><button id="own" class="primary">Try your own model</button><button class="pill" id="export" hidden>Save HTML</button></div>
+  <div class="ctas"><button id="own" class="primary" aria-haspopup="dialog">Try your own model</button><button class="pill" id="export" hidden>Save HTML</button></div>
 </section>
 </div>
 </main>
-<footer><span>Recorded in DREN with local Qwen3 4B. No model runs in this browser.</span><button id="compare">Compare the runs</button></footer>
 <dialog id="runs" aria-labelledby="runs-title">
-<div class="line"><h2 id="runs-title">The recorded runs</h2><button class="close" aria-label="Close details">✕</button></div>
-<p>Both fixed all three buttons. On this small task, the single agent used fewer tokens and finished first.</p>
-<table><thead><tr><th>Run</th><th>Input</th><th>Output</th><th>Time</th></tr></thead><tbody id="stats"></tbody></table>
-<p>Input and output are token counts. Each side had a total allowance of 1,024 output tokens. The team made four sequential requests to one model. Three specialists each got 192 tokens to propose one change. The lead got 448 to check their proposals and return the final repair.</p>
-<p>One recorded pair on an RTX 5080 Laptop GPU with Qwen3 4B (Q4_K_M), Ollama 0.24.0 and DREN’s Ollama client. Each call used a 4,096-token context, temperature 0 and seed 42. Times include local request overhead. The replay slows down each step. Results on other tasks and hardware will vary.</p>
-<details><summary>View the task</summary><pre id="task"></pre></details>
-<details><summary>View all five responses</summary><pre id="steps"></pre></details>
-<p>Each response had to select existing handlers in JSON. The gallery checks all 24 combinations of planet and saved state for each button. Only the final response in each run changes the page.</p>
+<div class="line"><h2 id="runs-title">Qwen3 4B results</h2><button class="close" aria-label="Close details">✕</button></div>
+<p>Both fixed all three buttons. The single agent finished first.</p>
+<table aria-label="Recorded times and token counts"><thead><tr><th>Agents</th><th>Input</th><th>Output</th><th>Time</th></tr></thead><tbody id="stats"></tbody></table>
+<details><summary>How we tested</summary>
+<p>We ran each setup once in DREN. The table gives token counts and elapsed time, including request overhead. We slowed the replays so you can see each change.</p>
+<p>Each run had 1,024 output tokens available. The four agents ran in sequence on the same model. Three got 192 tokens each to fix one button. The lead got 448 to review their suggestions and return the final JSON.</p>
+<p>Each agent chose from five existing actions and replied in JSON. The gallery tests the final reply against all 24 combinations of planet and bookmark state for each button.</p>
+<p>We used Qwen3 4B (Q4_K_M) on an RTX 5080 Laptop GPU with Ollama 0.24.0, a 4,096-token context, temperature 0, seed 42 and thinking off.</p>
+</details>
+<details><summary>Task</summary><pre tabindex="0" id="task"></pre></details>
+<details><summary>Model replies</summary><pre tabindex="0" id="steps"></pre></details>
 <button class="pill" id="data">Save run data</button>
 </dialog>
 <dialog id="manual" aria-labelledby="manual-title">
-<div class="line"><h2 id="manual-title">Try it in DREN Chat</h2><button class="close" aria-label="Close instructions">✕</button></div>
-<p>Copy the task into a new DREN chat with a local model. Leave tools off. Paste the JSON reply below to test its repair. Nothing here connects to your model or uploads the reply.</p>
-<details id="copy-help"><summary>View the task</summary><pre tabindex="0" id="copy-text"></pre></details>
+<div class="line"><h2 id="manual-title">Try your own model</h2><button class="close" aria-label="Close instructions">✕</button></div>
+<p>Copy the task into a new DREN chat with a local model. Leave tools off.</p>
+<div class="copy-row">
 <button class="pill" id="copy">Copy task</button>
+<details id="copy-help"><summary>View task</summary><small id="copy-hint" role="status" hidden>Copy the selected text.</small><pre tabindex="0" id="copy-text"></pre></details>
+</div>
 <label for="answer">Model reply</label>
-<textarea id="answer" maxlength="4096" placeholder="Paste the JSON here" spellcheck="false"></textarea>
+<textarea id="answer" maxlength="4096" placeholder="Paste the JSON reply" spellcheck="false" aria-describedby="privacy error"></textarea>
+<small id="privacy">Your reply stays in this browser.</small>
 <p role="alert" id="error" hidden></p>
 <button id="apply" class="primary">Test the repair</button>
 </dialog>
@@ -337,7 +350,7 @@ function display() {
   const [index, pins] = state.read();
   const pinned = pins.includes(String(index));
   $('name').textContent = worlds[index];
-  $('counter').textContent = '0' + (index+1) + ' / 03';
+  $('counter').textContent = ', planet ' + (index + 1) + ' of 3';
   $('save').setAttribute('aria-pressed', String(pinned));
   $('save').title = pinned ? 'Unsave planet' : 'Save planet';
   document.querySelector('.gallery').style.setProperty('--tint', tints[index]);
@@ -480,10 +493,9 @@ const broken=JSON.parse(task.split('\n')[2]), buttons=Object.keys(broken);
 const steps=$('steps'), track=document.querySelector('.track');
 $('task').textContent=$('copy-text').textContent=task;
 const sum=(run,prop)=>run.steps.some(s=>s[prop]==null)?'—':run.steps.reduce((a,b)=>a+b[prop],0);
-const caption=role=>role==='Solo'?'1 agent':'4 agents';
 for(const count of [1,4]){
   const run=runs[count], row=$('stats').insertRow();
-  for(const text of [caption(run.steps[0].role),sum(run,'input'),sum(run,'output'),run.seconds+' s'])row.insertCell().textContent=text;
+  for(const text of [count,sum(run,'input'),sum(run,'output'),run.seconds+' s'])row.insertCell().textContent=text;
   for(const step of run.steps){
     steps.textContent+=step.role+'  ('+step.input+' in, '+step.output+' out)\n'+JSON.stringify(step.patch,null,2)+'\n\n';
   }
@@ -502,7 +514,7 @@ function passes(key, action) {
 }
 let applied=broken, timer, active=0, paused=false, position=0, playing=false;
 const icon=(pass)=>'<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="'+(pass?'M7 12l3 3 7-7':'m8.5 8.5 7 7m0-7-7 7')+'"/></svg>';
-function testPatch(patch,source) {
+function testPatch(patch) {
   if(!patch||typeof patch!=='object'||Object.keys(patch).length!==buttons.length ||
       !buttons.every(key=>['back','forward','flip','clear','home'].includes(patch[key])))throw Error('Invalid mapping');
   const list=$('checks');
@@ -525,7 +537,6 @@ function testPatch(patch,source) {
     list.append(entry);
   }
   $('score').textContent=passed+' of 3 working';
-  $('live-source').textContent=source;
   $('export').hidden=passed!==3;
   applied=patch;
 }
@@ -540,14 +551,16 @@ function endPlayback() {
   track.hidden=$('replay').hidden=true;
 }
 function reset() {
-  endPlayback();select('original');testPatch(broken,'');
-  setStatus('Try the buttons', 'Next goes backwards. Save clears all bookmarks. Choose a replay to fix them.');
+  endPlayback();select('original');testPatch(broken);
+  setStatus('', 'The arrows are reversed. Save clears bookmarks.');
 }
-function result(run,source) {
-  testPatch(run.steps.at(-1).patch,source);
-  const n=run.steps.length;
-  setStatus((n===1?'One agent':'Four agents')+' finished in '+run.seconds+' s',
-    sum(run,'input')+' input tokens, '+sum(run,'output')+' generated across '+(n===1?'one request.':'four requests.'));
+function result(run,local=false) {
+  testPatch(run.steps.at(-1).patch);
+  const output=sum(run,'output'), input=sum(run,'input');
+  const tokens=output==='—'?'':output+' output tokens in ';
+  const prompt=local&&input!=='—'?input+' input tokens, ':'';
+  const team=run.steps.length===1?'1 local agent':run.steps.length+' local agents';
+  setStatus(local?team:'',prompt+tokens+run.seconds+' s');
 }
 function setPlay(mode) {
   const b=$('replay');
@@ -561,20 +574,23 @@ function playStep() {
   const run=runs[active];
   if(position===run.steps.length){
     playing=false;
-    result(run,'Recorded');
+    track.hidden=true;
+    result(run);
     setPlay('Replay');
     return;
   }
   const step=run.steps[position];
   [...track.children].forEach((item,i)=>item.classList.toggle('on',i<=position));
-  const info=Object.entries(step.patch).map(([key,value])=>key+' → '+value).join(', ');
-  setStatus(Object.keys(step.patch).length===1?step.role+' specialist':step.role+' repair',info);
+  const changes=Object.entries(step.patch);
+  const action=changes.length===1 ? step.role+' → '+changes[0][1] :
+    step.role==='Lead' ? 'Reviewing all three changes' : 'Fixing all three buttons';
+  setStatus(action,'');
   timer=setTimeout(()=>{ position++;playStep() }, Math.max(1180,step.seconds*1800));
 }
 function start(count) {
   endPlayback();active=count;position=0;
   select(count===1?'solo':'team');
-  testPatch(broken,'Slow replay');
+  testPatch(broken);
   track.replaceChildren(...runs[count].steps.map(()=>document.createElement('i')));
   track.hidden=false;playing=true;setPlay('Pause');playStep();
 }
@@ -585,7 +601,7 @@ $('replay').onclick=()=>{
 };
 $('solo').onclick=()=>start(1);$('team').onclick=()=>start(4);$('original').onclick=reset;
 $('own').onclick=()=>{$('manual').showModal()};
-$('method').onclick=$('compare').onclick=()=>{$('runs').showModal()};
+$('method').onclick=()=>{$('runs').showModal()};
 for(const button of document.querySelectorAll('.close'))button.onclick=()=>button.closest('dialog').close();
 for(const dialog of document.querySelectorAll('dialog')){
   dialog.addEventListener('click',e=>{
@@ -597,11 +613,12 @@ for(const dialog of document.querySelectorAll('dialog')){
 $('copy').onclick=async()=>{
   try {
     await navigator.clipboard.writeText(task);
+    $('copy-hint').hidden=true;
     $('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy task',1700);
   } catch {
-    $('copy-help').open=true;$('copy-text').focus();
+    $('copy-hint').hidden=false;$('copy-help').open=true;$('copy-text').focus();
     const range=document.createRange();range.selectNodeContents($('copy-text'));
-    getSelection().removeAllRanges();getSelection().addRange(range);$('copy').textContent='Copy the selected text';
+    getSelection().removeAllRanges();getSelection().addRange(range);
   }
 };
 $('apply').onclick=()=>{
@@ -609,9 +626,9 @@ $('apply').onclick=()=>{
     const raw=$('answer').value.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1');
     if(raw.length>4096||raw.split(':').length!==4)throw Error();
     const patch=JSON.parse(raw);
-    testPatch(patch,'Your model');
+    testPatch(patch);
     endPlayback();select('');
-    setStatus('Your repair', $('export').hidden?'Some checks still fail. Try another reply.':'Try the buttons or save your working gallery.');
+    setStatus('Your model', '');
     $('error').hidden=true;$('manual').close();
   }catch{
     $('error').textContent='Paste one JSON object with previous, next and save. Use only back, forward, flip, home or clear.';
@@ -638,18 +655,14 @@ $('export').onclick=()=>{
 function fromDesktop(kind, data) {
   if (kind==='desktop') {
     document.documentElement.classList.add('desktop');
-    $('method').hidden=true;
-    $('solo').title='Replay the recorded solo run';
-    $('team').title='Replay the recorded team run';
-    document.querySelector('.intro').textContent=data;
     return;
   }
   endPlayback();select('');
   for(const button of document.querySelectorAll('.choices button'))button.disabled=kind==='progress';
   if(kind==='progress') {
-    testPatch(broken,'Local run');
-    setStatus('Working on the repair…',data);
-  }else if(kind==='done')result(data,'Your model');
+    testPatch(broken);
+    setStatus(data+'…','');
+  }else if(kind==='done')result(data,true);
   else {
     reset();setStatus('Run stopped',data);
   }
