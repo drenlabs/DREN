@@ -112,6 +112,7 @@ APP_FILES = (
     'motion_widgets.py',
     'ollama_chat.py',
     'ollama_placement.py',
+    'orbit_project.py',
     'package_tools.py',
     'persistent_status.py',
     'plugin_panel.py',
@@ -191,6 +192,7 @@ APP_FILES = (
     'workspace_tools.py',
 )
 ASSET_FILES = (
+    'orbit.html',
     'assets/chevron-down-dark.svg',
     'assets/chevron-down.svg',
     'assets/chevron-up-dark.svg',
