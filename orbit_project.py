@@ -176,7 +176,7 @@ def open_project(window):
     dialog.setWindowTitle("Fix a sample website")
     screen = window.screen().availableGeometry()
     width = min(1080, screen.width()-36)
-    dialog.resize(width, min(660 if width >= 940 else 600, screen.height()-70))
+    dialog.resize(width, min(560 if width >= 940 else 500, screen.height()-70))
     body = dialog.backdrop_layout()
     view = QWebEngineView(dialog)
     view.setAccessibleName("Orbit website repair")
@@ -210,11 +210,9 @@ def open_project(window):
     model = local_route(window)
     endpoint = window.chat_page.ollama_client.endpoint
     missing = "Select a local Ollama model in Chat, then reopen this project."
-    explanation = ("Play a recorded Qwen3 4B repair or use your local model below."
-                   if model else "Play either recording to repair the gallery and test the buttons.")
     ready = False
 
-    def show(kind, data):
+    def show(kind, data=None):
         # Serialize as data. The bundled page further validates each binding.
         page.runJavaScript("fromDesktop(" + json.dumps(kind) + "," + json.dumps(data) + ")")
 
@@ -224,15 +222,15 @@ def open_project(window):
         single.setEnabled(ready and bool(model))
         team.setEnabled(ready and bool(model))
         stop.setVisible(active)
-        if ready and not active:
-            status.setText("Local model: " + model["name"] if model else missing)
+        if ready:
+            status.setText(model["name"] if model else missing)
 
     def loaded(ok):
         nonlocal ready
         ready = ok
         controls()
         if ok:
-            show("desktop", explanation)
+            show("desktop")
         else:
             status.setText("Orbit could not load. Close this window and try again.")
 
@@ -249,8 +247,8 @@ def open_project(window):
         runner.start(endpoint, model, count)
 
     def working(role):
-        status.setText(model["name"])
-        show("progress", role + (" agent" if role in ("Lead", "Solo") else " specialist"))
+        action = {"Solo": "Fixing all three buttons", "Lead": "Reviewing all three changes"}
+        show("progress", action.get(role, f"Fixing {role}"))
 
     def finish(kind, data):
         controls()
@@ -258,7 +256,7 @@ def open_project(window):
 
     def cancel():
         runner.cancel()
-        finish("stopped", "Cancelled. No repair was applied.")
+        finish("stopped", "No changes applied.")
 
     single.clicked.connect(lambda: run(1))
     team.clicked.connect(lambda: run(4))
