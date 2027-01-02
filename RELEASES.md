@@ -22,7 +22,7 @@ Download [DREN-2.68.47-source.zip](https://github.com/drenlabs/drenlabs.github.i
 
 The release downloads below the version links are hosted by the website repository. The corresponding tags here identify the application source. GitHub’s automatic source attachments on those releases contain the website. Choose the named desktop source ZIP above.
 
-To compare a clean source snapshot with the [source manifest](RELEASE-MANIFEST.json), run this Python code from the repository root. A local edit to a packaged file should cause a mismatch.
+To verify the published version in a separate folder, run `git worktree add --detach ../DREN-2.68.47 v2.68.47-beta.1` in your clone. From that folder, run the following Python code to compare its files with the [release manifest](https://github.com/drenlabs/DREN/blob/v2.68.47-beta.1/RELEASE-MANIFEST.json). The main branch includes changes made after the release.
 
 ```python
 from hashlib import sha256
