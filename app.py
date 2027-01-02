@@ -641,6 +641,7 @@ class MainWindow(QMainWindow):
         self.addAction(self.new_swarm_action)
         self.session_actions = (self.new_chat_action, self.new_swarm_action)
         self._add_session_menu(self.chat_page)
+        self.chat_page.attach_menu.addAction("Fix a sample website…", self.open_sample_project)
         fine_tune_action = QAction(self)
         fine_tune_action.setShortcut(QKeySequence("Ctrl+Shift+T"))
         fine_tune_action.triggered.connect(self.open_fine_tune)
@@ -844,6 +845,8 @@ class MainWindow(QMainWindow):
             keywords='colors pink obsidian density navigation sidebar')
         add('About DREN', self.show_about, 'Version and license')
         add('New chat', self.new_chat, 'Start a separate conversation (Ctrl+N)', self.new_chat_action.isEnabled())
+        add('Fix a sample website', self.open_sample_project, 'Test one local model against a team of four',
+            keywords='starter project orbit tutorial demo example')
         add('New swarm', self.new_swarm, 'Start an independent team (Ctrl+Shift+N)')
         add('Toggle sidebar', self.toggle_sidebar, 'Collapse to icons or restore your width (Ctrl+B)')
         add('Chat response settings', chat.show_context_controls, 'Context, sampling and reply behavior')
@@ -2030,6 +2033,13 @@ class MainWindow(QMainWindow):
         else:
             dock.show_workspace()
         page.set_workspace_focus(True)
+
+    def open_sample_project(self):
+        try:
+            from orbit_project import open_project
+            return open_project(self)
+        except (ImportError, OSError) as error:
+            QMessageBox.warning(self, "Orbit unavailable", str(error))
 
     def _add_session_menu(self, page):
         menu = page.attach_menu.addMenu("Sessions")
